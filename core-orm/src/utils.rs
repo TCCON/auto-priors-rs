@@ -643,6 +643,49 @@ pub fn get_netrc_credentials(
     Ok(None)
 }
 
+pub fn copy_to_dir(src: &Path, dst: &Path) -> anyhow::Result<PathBuf> {
+    if !dst.is_dir() {
+        anyhow::bail!("dst {} is not a directory", dst.display())
+    }
+
+    let name = src
+        .file_name()
+        .ok_or_else(|| anyhow::anyhow!("could not get name of src, {}", src.display()))?;
+    let dst_file = dst.join(name);
+    std::fs::copy(src, &dst_file)?;
+    Ok(dst_file)
+}
+
+/// Copy `orig` to `new` if `new` does not exist or is not the same path as `orig`.
+pub fn copy_if_needed(orig: &Path, new: &Path) -> anyhow::Result<()> {
+    if new.exists() {
+        let p1 = orig.canonicalize()?;
+        let p2 = new.canonicalize()?;
+        if p1 == p2 {
+            log::debug!(
+                "{} is the same file as {}, not copying",
+                new.display(),
+                orig.display()
+            );
+            return Ok(());
+        }
+    }
+
+    std::fs::copy(orig, new)?;
+    log::debug!(
+        "Copied {} -> {} (latter did not exist)",
+        orig.display(),
+        new.display()
+    );
+    Ok(())
+}
+
+pub fn glob_list(pattern: &str) -> anyhow::Result<Vec<PathBuf>> {
+    let it = glob::glob(pattern)?;
+    let x: Vec<PathBuf> = it.try_collect()?;
+    Ok(x)
+}
+
 #[cfg(test)]
 mod tests {
     use chrono::NaiveDate;

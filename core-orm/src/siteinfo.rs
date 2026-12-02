@@ -3,6 +3,7 @@ use std::{
     borrow::Cow,
     collections::HashMap,
     fmt::Display,
+    os::unix::ffi::OsStrExt,
     path::{Path, PathBuf},
     str::FromStr,
 };
@@ -77,7 +78,32 @@ impl Display for SiteType {
     }
 }
 
-#[derive(Debug, Type, Clone, Copy, Serialize, Deserialize)]
+/// Defines the different output structures allowed by the automation
+///
+/// Flat layouts are simple; all files are contained directly in the tarball.
+/// Tree layouts, however, mimic the default ginput nested output, e.g.:
+///
+/// ```text
+/// job000072463
+/// └── it
+///     └── ua
+///         ├── maps-vertical
+///         │   ├── ua_65N_148W_2025072400Z.map
+///         │   ├── ...
+///         │   └── ua_65N_148W_2025072421Z.map
+///         ├── vertical
+///         │   ├── FPIT_2025072400Z_65N_148W.mod
+///         │   ├── ...
+///         │   └── FPIT_2025072421Z_65N_148W.mod
+///         └── vmrs-vertical
+///             ├── JL1_2025072400Z_65N_148W.vmr
+///             ├── ...
+///             └── JL1_2025072421Z_65N_148W.vmr
+/// ```
+///
+/// There are multiple variants for both flat and tree structures which
+/// define which kind of MAP files (if any) are included.
+#[derive(Debug, Type, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
 #[repr(i8)] // NB: SQL enums start at 1
 pub enum StdOutputStructure {
     /// Store only the `.mod` and `.vmr` files in a flat tarball (no directory structure)
@@ -131,6 +157,50 @@ impl Display for StdOutputStructure {
 }
 
 impl StdOutputStructure {
+    pub fn is_flat(&self) -> bool {
+        match self {
+            StdOutputStructure::FlatModVmr => true,
+            StdOutputStructure::FlatAll => true,
+            StdOutputStructure::FlatAllMapNc => true,
+            StdOutputStructure::TreeModVmr => false,
+            StdOutputStructure::TreeAll => false,
+            StdOutputStructure::TreeAllMapNc => false,
+        }
+    }
+
+    pub fn is_tree(&self) -> bool {
+        match self {
+            StdOutputStructure::FlatModVmr => false,
+            StdOutputStructure::FlatAll => false,
+            StdOutputStructure::FlatAllMapNc => false,
+            StdOutputStructure::TreeModVmr => true,
+            StdOutputStructure::TreeAll => true,
+            StdOutputStructure::TreeAllMapNc => true,
+        }
+    }
+
+    pub fn include_txt_map(&self) -> bool {
+        match self {
+            StdOutputStructure::FlatModVmr => false,
+            StdOutputStructure::FlatAll => true,
+            StdOutputStructure::FlatAllMapNc => false,
+            StdOutputStructure::TreeModVmr => false,
+            StdOutputStructure::TreeAll => true,
+            StdOutputStructure::TreeAllMapNc => false,
+        }
+    }
+
+    pub fn include_nc_map(&self) -> bool {
+        match self {
+            StdOutputStructure::FlatModVmr => false,
+            StdOutputStructure::FlatAll => false,
+            StdOutputStructure::FlatAllMapNc => true,
+            StdOutputStructure::TreeModVmr => false,
+            StdOutputStructure::TreeAll => false,
+            StdOutputStructure::TreeAllMapNc => true,
+        }
+    }
+
     /// Create a tarball of output files based on the variant of this enum.
     ///
     /// See the enum help for descriptions of each structure.
@@ -457,6 +527,66 @@ impl StdOutputStructure {
             files.push((src_path, basename));
         }
         Ok(())
+    }
+
+    pub(crate) fn from_tarball(targz: &Path) -> anyhow::Result<Self> {
+        let mut is_tree = false;
+        let mut has_map_txt = false;
+        let mut has_map_nc = false;
+
+        let file = std::fs::File::open(targz)
+            .with_context(|| format!("error opening tarball {}", targz.display()))?;
+        let decoder = flate2::read::GzDecoder::new(file);
+        let mut archive = tar::Archive::new(decoder);
+        let entries = archive
+            .entries()
+            .with_context(|| format!("Error getting entries from {}", targz.display()))?;
+
+        for entry_res in entries {
+            let entry = entry_res.with_context(|| {
+                format!(
+                    "Error while iterating through entries in {}",
+                    targz.display()
+                )
+            })?;
+            let p_cow = entry.path().with_context(|| {
+                format!("Error getting path of an entry in {}", targz.display())
+            })?;
+            let p = p_cow.as_ref();
+
+            // Check for either of the MAP files by extension
+            let name = p.file_name().map(|name| name.as_bytes());
+            if name.is_some_and(|n| n.ends_with(b".map.nc")) {
+                has_map_nc = true;
+            }
+            if name.is_some_and(|n| n.ends_with(b".map")) {
+                has_map_txt = true;
+            }
+
+            // Tree directories include the job directory as the top level,
+            // so if the first part of the path starts with "job", we can assume
+            // we have a tree. I don't want to look at any subdirectories b/c those
+            // might chance (e.g., vertical -> slant if we ever adopt slant path
+            // priors). Also, tar "remembers" whether a relative path began with "./"
+            // or not, so make sure
+            let top_component = p.iter().skip_while(|part| part.as_bytes() == b".").next();
+            if top_component.is_some_and(|part| part.as_bytes().starts_with(b"job")) {
+                is_tree = true;
+            }
+        }
+
+        match (is_tree, has_map_txt, has_map_nc) {
+            (_, true, true) => Err(anyhow::anyhow!(
+                "Invalid tarball {}: has both .map and .map.nc files",
+                targz.display()
+            )),
+            (true, true, false) => Ok(Self::TreeAll),
+            (true, false, true) => Ok(Self::TreeAllMapNc),
+            (true, false, false) => Ok(Self::TreeModVmr),
+            (false, true, false) => Ok(Self::FlatAll),
+            (false, false, true) => Ok(Self::FlatAllMapNc),
+            (false, false, false) => Ok(Self::FlatModVmr),
+        }
     }
 }
 
@@ -1720,5 +1850,46 @@ where
         Ok(v)
     } else {
         anyhow::bail!("no overlapping site info ranges")
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::test_utils;
+
+    #[test]
+    fn test_std_output_struct_inference() {
+        let flat_no_map_tgz = test_utils::test_data_orm()
+            .join("tarballs")
+            .join("ci_ggg_inputs_20250724.tgz");
+        let flat_txt_map_tgz = test_utils::test_data_orm()
+            .join("tarballs")
+            .join("flat_txt_map.tgz");
+        let flat_nc_map_tgz = test_utils::test_data_orm()
+            .join("tarballs")
+            .join("flat_nc_map.tgz");
+        let tree_no_map_tgz = test_utils::test_data_orm()
+            .join("tarballs")
+            .join("tree_no_map.tgz");
+        let tree_txt_map_tgz = test_utils::test_data_orm()
+            .join("tarballs")
+            .join("ua_ggg_inputs_20250724.tgz");
+        let tree_nc_map_tgz = test_utils::test_data_orm()
+            .join("tarballs")
+            .join("tree_nc_map.tgz");
+
+        let flat_no_map_sos = StdOutputStructure::from_tarball(&flat_no_map_tgz).unwrap();
+        let flat_txt_map_sos = StdOutputStructure::from_tarball(&flat_txt_map_tgz).unwrap();
+        let flat_nc_map_sos = StdOutputStructure::from_tarball(&flat_nc_map_tgz).unwrap();
+        let tree_no_map_sos = StdOutputStructure::from_tarball(&tree_no_map_tgz).unwrap();
+        let tree_txt_map_sos = StdOutputStructure::from_tarball(&tree_txt_map_tgz).unwrap();
+        let tree_nc_map_sos = StdOutputStructure::from_tarball(&tree_nc_map_tgz).unwrap();
+        assert_eq!(flat_no_map_sos, StdOutputStructure::FlatModVmr);
+        assert_eq!(flat_txt_map_sos, StdOutputStructure::FlatAll);
+        assert_eq!(flat_nc_map_sos, StdOutputStructure::FlatAllMapNc);
+        assert_eq!(tree_no_map_sos, StdOutputStructure::TreeModVmr);
+        assert_eq!(tree_txt_map_sos, StdOutputStructure::TreeAll);
+        assert_eq!(tree_nc_map_sos, StdOutputStructure::TreeAllMapNc);
     }
 }

@@ -10,7 +10,7 @@ use anyhow::Context;
 use chrono::{NaiveDate, NaiveDateTime};
 use clap::{self, Args, Subcommand};
 use itertools::Itertools;
-use log::{debug, info, warn};
+use log::{debug, info};
 use orm::{
     config::Config,
     error::JobError,
