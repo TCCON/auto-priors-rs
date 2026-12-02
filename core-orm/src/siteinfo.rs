@@ -1856,6 +1856,7 @@ where
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::jobs::{JobState, QJob};
     use crate::test_utils;
 
     #[test]
@@ -1891,5 +1892,168 @@ mod tests {
         assert_eq!(tree_no_map_sos, StdOutputStructure::TreeModVmr);
         assert_eq!(tree_txt_map_sos, StdOutputStructure::TreeAll);
         assert_eq!(tree_nc_map_sos, StdOutputStructure::TreeAllMapNc);
+    }
+
+    /// Lay out a fake ginput output directory for one job under `root` and return the job's
+    /// output directory. The directory has the same structure ginput produces
+    /// (`{job}/{met}/{site}/{vertical,vmrs-vertical,maps-vertical}`) and contains:
+    ///
+    /// - .mod, .vmr, .map, and .map.nc files for site "xx" at 00Z and 03Z on 2025-07-24
+    ///   (the files that should be selected),
+    /// - the same file types for site "xx" at 00Z on 2025-07-25 (wrong date),
+    /// - the same file types for site "yy" at 00Z on 2025-07-24 (wrong site), and
+    /// - a non-prior file in each subdirectory.
+    fn make_fake_job_output(root: &Path) -> PathBuf {
+        let job_dir = root.join("job000000123");
+        for site in ["xx", "yy"] {
+            let site_dir = job_dir.join("fpit").join(site);
+            let mod_dir = site_dir.join("vertical");
+            let vmr_dir = site_dir.join("vmrs-vertical");
+            let map_dir = site_dir.join("maps-vertical");
+            for d in [&mod_dir, &vmr_dir, &map_dir] {
+                std::fs::create_dir_all(d).unwrap();
+                std::fs::write(d.join("notes.txt"), b"not a prior file").unwrap();
+            }
+
+            for datetime in ["2025072400Z", "2025072403Z", "2025072500Z"] {
+                let lat = if site == "xx" { "34N" } else { "36N" };
+                std::fs::write(
+                    mod_dir.join(format!("FPIT_{datetime}_{lat}_118W.mod")),
+                    b"mod",
+                )
+                .unwrap();
+                std::fs::write(
+                    vmr_dir.join(format!("JL1_{datetime}_{lat}_118W.vmr")),
+                    b"vmr",
+                )
+                .unwrap();
+                std::fs::write(
+                    map_dir.join(format!("{site}_{lat}_118W_{datetime}.map")),
+                    b"map",
+                )
+                .unwrap();
+                std::fs::write(
+                    map_dir.join(format!("{site}_{lat}_118W_{datetime}.map.nc")),
+                    b"map.nc",
+                )
+                .unwrap();
+            }
+        }
+        job_dir
+    }
+
+    /// Make a completed [`Job`] for site "xx" on 2025-07-24 whose output is in `output_dir`.
+    /// This goes through [`QJob`] the same way loading a job from the database does, since
+    /// some [`Job`] fields are private.
+    fn make_fake_job(root_save_dir: &Path, output_dir: &Path) -> Job {
+        let submit_time = NaiveDate::from_ymd_opt(2025, 7, 25)
+            .unwrap()
+            .and_hms_opt(0, 0, 0)
+            .unwrap();
+        let qjob = QJob {
+            job_id: 123,
+            state: JobState::Complete as i8,
+            site_id: r#"["xx"]"#.to_string(),
+            start_date: NaiveDate::from_ymd_opt(2025, 7, 24).unwrap(),
+            end_date: NaiveDate::from_ymd_opt(2025, 7, 25).unwrap(),
+            lat: "[null]".to_string(),
+            lon: "[null]".to_string(),
+            email: None,
+            delete_time: None,
+            priority: 0,
+            queue: "test".to_string(),
+            // This processing configuration's ginput_output_subdir is "fpit" in the test config.
+            processing_key: Some("std-geosfpit".to_string()),
+            save_dir: root_save_dir.to_str().unwrap().to_string(),
+            save_tarball: 0,
+            mod_fmt: "Text".to_string(),
+            vmr_fmt: "Text".to_string(),
+            map_fmt: "TxtAndNc".to_string(),
+            submit_time,
+            complete_time: Some(submit_time),
+            output_file: Some(output_dir.to_str().unwrap().to_string()),
+        };
+        Job::try_from(qjob).unwrap()
+    }
+
+    #[test]
+    fn test_get_files_for_tarball() {
+        let tmp = tempdir::TempDir::new("test-get-files-for-tarball").unwrap();
+        // Canonicalize so that the expected source paths match for both the flat layouts (which
+        // use the glob paths as-is) and the tree layouts (which canonicalize them). On macOS,
+        // temporary directories are under a symlink (/var -> /private/var).
+        let root = tmp.path().canonicalize().unwrap();
+        let config = test_utils::make_dummy_config(root.join("scratch")).unwrap();
+        let job_dir = make_fake_job_output(&root);
+        let job = make_fake_job(&root, &job_dir);
+        let date = NaiveDate::from_ymd_opt(2025, 7, 24).unwrap();
+
+        let site_dir = job_dir.join("fpit").join("xx");
+        let mod_files = [
+            ("vertical", "FPIT_2025072400Z_34N_118W.mod"),
+            ("vertical", "FPIT_2025072403Z_34N_118W.mod"),
+        ];
+        let vmr_files = [
+            ("vmrs-vertical", "JL1_2025072400Z_34N_118W.vmr"),
+            ("vmrs-vertical", "JL1_2025072403Z_34N_118W.vmr"),
+        ];
+        let map_txt_files = [
+            ("maps-vertical", "xx_34N_118W_2025072400Z.map"),
+            ("maps-vertical", "xx_34N_118W_2025072403Z.map"),
+        ];
+        let map_nc_files = [
+            ("maps-vertical", "xx_34N_118W_2025072400Z.map.nc"),
+            ("maps-vertical", "xx_34N_118W_2025072403Z.map.nc"),
+        ];
+
+        // Which map files each layout should include, written out here rather than using
+        // `include_txt_map`/`include_nc_map` so that this test is independent of them.
+        let cases = [
+            (StdOutputStructure::FlatModVmr, false, false),
+            (StdOutputStructure::FlatAll, true, false),
+            (StdOutputStructure::FlatAllMapNc, false, true),
+            (StdOutputStructure::TreeModVmr, false, false),
+            (StdOutputStructure::TreeAll, true, false),
+            (StdOutputStructure::TreeAllMapNc, false, true),
+        ];
+
+        for (layout, with_txt_map, with_nc_map) in cases {
+            let mut expected_files: Vec<(&str, &str)> = Vec::new();
+            expected_files.extend(mod_files);
+            expected_files.extend(vmr_files);
+            if with_txt_map {
+                expected_files.extend(map_txt_files);
+            }
+            if with_nc_map {
+                expected_files.extend(map_nc_files);
+            }
+
+            let is_tree = matches!(
+                layout,
+                StdOutputStructure::TreeModVmr
+                    | StdOutputStructure::TreeAll
+                    | StdOutputStructure::TreeAllMapNc
+            );
+            let mut expected: Vec<(PathBuf, PathBuf)> = expected_files
+                .into_iter()
+                .map(|(subdir, name)| {
+                    let src = site_dir.join(subdir).join(name);
+                    let dest = if is_tree {
+                        PathBuf::from("job000000123/fpit/xx").join(subdir).join(name)
+                    } else {
+                        PathBuf::from(name)
+                    };
+                    (src, dest)
+                })
+                .collect();
+            expected.sort();
+
+            let mut actual = layout
+                .get_files_for_tarball(&job, Some("xx"), &config, date)
+                .unwrap();
+            actual.sort();
+
+            assert_eq!(actual, expected, "wrong files for layout {layout}");
+        }
     }
 }

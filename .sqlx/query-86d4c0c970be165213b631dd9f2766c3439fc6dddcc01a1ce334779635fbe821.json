@@ -1,0 +1,12 @@
+{
+  "db_name": "MySQL",
+  "query": "UPDATE StdSiteList SET output_structure = ?",
+  "describe": {
+    "columns": [],
+    "parameters": {
+      "Right": 1
+    },
+    "nullable": []
+  },
+  "hash": "86d4c0c970be165213b631dd9f2766c3439fc6dddcc01a1ce334779635fbe821"
+}

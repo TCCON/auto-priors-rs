@@ -38,8 +38,8 @@ tempdir.workspace = true
 thiserror.workspace = true
 tokio.workspace = true
 whoami = "1.5.1"
-tar = "0.4.40"
-flate2 = "1.0.26"
+tar.workspace = true
+flate2.workspace = true
 
 # Dependencies for shared testing utils
 testcontainers-modules = { workspace = true, optional = true }

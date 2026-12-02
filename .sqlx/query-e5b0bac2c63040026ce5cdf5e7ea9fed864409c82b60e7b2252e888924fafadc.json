@@ -1,0 +1,36 @@
+{
+  "db_name": "MySQL",
+  "query": "SELECT state, tarfile FROM v_StdSiteJobs WHERE site_id = ? AND date = ? AND processing_key = ?",
+  "describe": {
+    "columns": [
+      {
+        "ordinal": 0,
+        "name": "state",
+        "type_info": {
+          "type": "Tiny",
+          "flags": "NOT_NULL",
+          "char_set": 63,
+          "max_size": 4
+        }
+      },
+      {
+        "ordinal": 1,
+        "name": "tarfile",
+        "type_info": {
+          "type": "Blob",
+          "flags": "BLOB",
+          "char_set": 224,
+          "max_size": 262140
+        }
+      }
+    ],
+    "parameters": {
+      "Right": 3
+    },
+    "nullable": [
+      false,
+      true
+    ]
+  },
+  "hash": "e5b0bac2c63040026ce5cdf5e7ea9fed864409c82b60e7b2252e888924fafadc"
+}

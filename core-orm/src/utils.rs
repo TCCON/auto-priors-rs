@@ -643,17 +643,34 @@ pub fn get_netrc_credentials(
     Ok(None)
 }
 
-pub fn copy_to_dir(src: &Path, dst: &Path) -> anyhow::Result<PathBuf> {
-    if !dst.is_dir() {
-        anyhow::bail!("dst {} is not a directory", dst.display())
+/// Copy a file into a directory, give the new file the same name as the original.
+pub fn copy_to_dir(src_file: &Path, dst_dir: &Path) -> anyhow::Result<PathBuf> {
+    if !dst_dir.is_dir() {
+        anyhow::bail!("dst {} is not a directory", dst_dir.display())
     }
 
-    let name = src
+    let name = src_file
         .file_name()
-        .ok_or_else(|| anyhow::anyhow!("could not get name of src, {}", src.display()))?;
-    let dst_file = dst.join(name);
-    std::fs::copy(src, &dst_file)?;
+        .ok_or_else(|| anyhow::anyhow!("could not get name of src, {}", src_file.display()))?;
+    let dst_file = dst_dir.join(name);
+    std::fs::copy(src_file, &dst_file)?;
     Ok(dst_file)
+}
+
+/// Copy directory `src` and all of its contents to new directory `dst`.
+pub fn copy_dir_recursive(src: &Path, dst: &Path) {
+    std::fs::create_dir_all(dst).expect("Should be able to create a directory");
+    for entry in std::fs::read_dir(src).expect("Should be able to read the directory") {
+        let path = entry
+            .expect("Should be able to read a directory entry")
+            .path();
+        let dst_path = dst.join(path.file_name().unwrap());
+        if path.is_dir() {
+            copy_dir_recursive(&path, &dst_path);
+        } else {
+            std::fs::copy(&path, &dst_path).expect("Should be able to copy a file");
+        }
+    }
 }
 
 /// Copy `orig` to `new` if `new` does not exist or is not the same path as `orig`.

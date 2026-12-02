@@ -1,0 +1,12 @@
+{
+  "db_name": "MySQL",
+  "query": "INSERT INTO Jobs (job_id, state, site_id, start_date, end_date, lat, lon, queue, priority,\n                             processing_key, save_dir, save_tarball, mod_fmt, vmr_fmt, map_fmt,\n                             submit_time, complete_time, output_file)\n           VALUES (?, ?, ?, ?, ?, ?, ?, ?, 0, ?, ?, 0, 'Text', 'Text', 'TxtAndNc',\n                   '2025-12-01 00:00:00', '2025-12-01 01:00:00', ?)",
+  "describe": {
+    "columns": [],
+    "parameters": {
+      "Right": 11
+    },
+    "nullable": []
+  },
+  "hash": "4e2274a5c9427394859a05a32c8a2bbbeb75e890a0dc2ed0ffc6fc84106e6316"
+}

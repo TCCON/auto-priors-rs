@@ -1,0 +1,12 @@
+{
+  "db_name": "MySQL",
+  "query": "INSERT INTO StdSiteJobs (site, date, state, job, processing_key)\n               SELECT id, ?, ?, ?, ? FROM StdSiteList WHERE site_id = ?",
+  "describe": {
+    "columns": [],
+    "parameters": {
+      "Right": 5
+    },
+    "nullable": []
+  },
+  "hash": "d7fd1108746faf9f75ab886a9e44fcb2f85614fc0b595c8b287d036172fffd9f"
+}

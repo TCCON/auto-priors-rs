@@ -29,3 +29,7 @@ name = "tccon-priors-service"
 path = "src/main.rs"
 
 [lib]
+
+[dev-dependencies]
+flate2.workspace = true
+tar.workspace = true

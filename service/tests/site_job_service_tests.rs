@@ -892,9 +892,10 @@ fn make_ginput_test_config() -> orm::config::Config {
     // This will be useful for the tests using request files
     config.execution.output_path = testing_dir.join("output");
 
-    // Also need to point to the real base .vmr file and levels file
+    // Also need to point to the real base .vmr file, levels, and O2 files
     config.data.base_vmr_file = Some(testing_dir.join("summer_35N.vmr"));
     config.data.zgrid_file = Some(testing_dir.join("ap_51_level_0_to_70km.gnd"));
+    config.data.o2_file_path = testing_dir.join("o2_mean_dmf.dat");
 
     config
 }

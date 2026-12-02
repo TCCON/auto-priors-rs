@@ -1,0 +1,30 @@
+{
+  "job_id": 2,
+  "ginput_met_key": "fpit-eta",
+  "start_date": "2023-05-31",
+  "end_date": null,
+  "met_path": "/Users/laughner/Documents/Projects/TCCON-backends/src/auto-priors-rs/testing/ginput-tests/met",
+  "chem_path": "/Users/laughner/Documents/Projects/TCCON-backends/src/auto-priors-rs/testing/ginput-tests/chm-fpit",
+  "save_path": "/Users/laughner/Documents/Projects/TCCON-backends/src/auto-priors-rs/testing/ginput-tests/work/.running/job000000002",
+  "site_ids": [
+    "ci",
+    "oc"
+  ],
+  "site_lons": [
+    -118.49,
+    -97.486
+  ],
+  "site_lats": [
+    34.136,
+    36.604
+  ],
+  "site_alts": [
+    0.0,
+    0.0
+  ],
+  "base_vmr_file": "/Users/laughner/Documents/Projects/TCCON-backends/src/auto-priors-rs/testing/ginput-tests/summer_35N.vmr",
+  "zgrid_file": "/Users/laughner/Documents/Projects/TCCON-backends/src/auto-priors-rs/testing/ginput-tests/ap_51_level_0_to_70km.gnd",
+  "o2_dmf_file": "/Users/laughner/Documents/Projects/TCCON-backends/src/auto-priors-rs/testing/ginput-tests/o2_mean_dmf.dat",
+  "map_file_format": "TxtAndNc",
+  "n_threads": 2
+}

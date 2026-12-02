@@ -1,0 +1,25 @@
+{
+  "db_name": "MySQL",
+  "query": "SELECT state FROM Jobs WHERE job_id = ?",
+  "describe": {
+    "columns": [
+      {
+        "ordinal": 0,
+        "name": "state",
+        "type_info": {
+          "type": "Tiny",
+          "flags": "NOT_NULL | NO_DEFAULT_VALUE",
+          "char_set": 63,
+          "max_size": 4
+        }
+      }
+    ],
+    "parameters": {
+      "Right": 1
+    },
+    "nullable": [
+      false
+    ]
+  },
+  "hash": "dda1cbb25a1e2f1298f433891f38ba5697e9ab9a2468c8ad912a91ef76883fbc"
+}
