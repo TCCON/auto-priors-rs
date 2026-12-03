@@ -9,3 +9,5 @@ TestConfig.toml
 .vscode/launch.json
 .vscode/settings.json
 connect_to_sql.sh
+
+**/.DS_Store

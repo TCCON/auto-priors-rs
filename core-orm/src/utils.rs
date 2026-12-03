@@ -780,6 +780,45 @@ pub fn list_files_recursive(dir: &Path, files: &mut Vec<PathBuf>) -> anyhow::Res
     Ok(())
 }
 
+pub fn path_to_archive_relative(path: &Path) -> std::io::Result<PathBuf> {
+    let invalid = |msg: &str| {
+        std::io::Error::new(
+            std::io::ErrorKind::InvalidInput,
+            format!("{msg}: {}", path.display()),
+        )
+    };
+
+    let mut out = PathBuf::new();
+    for comp in path.components() {
+        match comp {
+            std::path::Component::Prefix(p) => match p.kind() {
+                std::path::Prefix::Disk(d) | std::path::Prefix::VerbatimDisk(d) => {
+                    out.push("drives");
+                    out.push(char::from(d).to_ascii_uppercase().to_string());
+                }
+                std::path::Prefix::UNC(server, share)
+                | std::path::Prefix::VerbatimUNC(server, share) => {
+                    out.push("unc");
+                    out.push(server);
+                    out.push(share);
+                }
+                std::path::Prefix::Verbatim(name) => {
+                    out.push("verbatim");
+                    out.push(name);
+                }
+                std::path::Prefix::DeviceNS(_) => {
+                    return Err(invalid("device paths can't be archived"))
+                }
+            },
+            // Verbatim paths aren't normalized, so `.` can appear as CurDir
+            std::path::Component::RootDir | std::path::Component::CurDir => {}
+            std::path::Component::ParentDir => return Err(invalid("path contains `..`")),
+            std::path::Component::Normal(name) => out.push(name),
+        }
+    }
+    Ok(out)
+}
+
 #[cfg(test)]
 mod tests {
     use chrono::NaiveDate;

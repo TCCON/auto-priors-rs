@@ -1,12 +1,15 @@
 //! Convert existing standard site tarballs between the two tarball structures, flat and tree.
-use std::path::Path;
+use std::path::{Path, PathBuf};
 
 use anyhow::Context;
 
 use crate::{
     config::Config,
     jobs::{call_ginput_add_map::start_add_map_job, ginput_output::ExtractedTarball, JobProcKey},
-    siteinfo::StdOutputStructure,
+    siteinfo::{self, StdOutputStructure},
+    stdsitejobs::StdSiteJob,
+    utils::path_to_archive_relative,
+    MySqlConn,
 };
 
 pub async fn update_tarball(
@@ -16,7 +19,7 @@ pub async fn update_tarball(
     new_layout: StdOutputStructure,
     processing_key: JobProcKey,
 ) -> anyhow::Result<()> {
-    let work_dir = tempdir::TempDir::new("auto-mod-rs-repack")?;
+    let work_dir = tempfile::TempDir::with_prefix("auto-mod-rs-repack")?;
     let work_path = work_dir.path();
     let extracted_tree = ExtractedTarball::extract(tgz_in, work_path.to_path_buf())?;
 
@@ -39,6 +42,165 @@ pub async fn update_tarball(
         &extracted_tree,
     )?;
 
+    Ok(())
+}
+
+pub async fn change_std_site_tar_layout(
+    conn: &mut MySqlConn,
+    config: &Config,
+    site_id: &str,
+    new_layout: StdOutputStructure,
+    backup_in: Option<&Path>,
+    processing_key: JobProcKey,
+    keep_work_dir: bool,
+) -> anyhow::Result<()> {
+    // Order of operations:
+    //  0. make sure that we actually need to do something,
+    //  1. find all tarballs for the given site from the DB,
+    //  2. update all tarballs to the new layout,
+    //  3. backup existing tarballs if requested,
+    //  4. replace current tarballs, and
+    //  5. update the layout in the StdSiteList table.
+    //
+    // Note that the v_StdSiteJob view contains the layout, but only as a view into StdSiteList - it is not actually
+    // defined per file.
+    let mut site = siteinfo::StdSite::get_by_site_id(conn, site_id)
+        .await
+        .with_context(|| {
+            format!("error occurred getting the standard site information for site '{site_id}'")
+        })?
+        .ok_or_else(|| {
+            anyhow::anyhow!("Could not find standard site entry for site ID '{site_id}'")
+        })?;
+
+    if site.output_structure == new_layout {
+        log::info!("Site '{site_id}' is already in layout {new_layout}, nothing to do");
+        return Ok(());
+    }
+
+    let site_jobs = StdSiteJob::get_std_jobs_for_site(conn, site_id)
+        .await
+        .with_context(|| {
+            format!("error while getting existing std. site job rows for '{site_id}'")
+        })?;
+
+    let mut working_dir = tempfile::Builder::new()
+        .prefix(&format!("auto-mod-rs-{site_id}-repack"))
+        .disable_cleanup(true) // reenabled later if everything succeeds
+        .tempdir()
+        .with_context(|| format!("error creating working directory for {site_id} repacking"))?;
+
+    let orig_to_new = update_all_site_tarballs(
+        config,
+        &site_jobs,
+        working_dir.path(),
+        new_layout,
+        processing_key,
+    )
+    .await?;
+
+    if let Some(backup_path) = backup_in {
+        backup_tarballs(&site_jobs, backup_path)?;
+    }
+
+    let mut n_error = 0;
+    for (orig_path, updated_path) in orig_to_new {
+        if let Err(e) = std::fs::copy(&updated_path, orig_path) {
+            log::error!(
+                "Failed to overwrite {} with the updated file!!! (Error was: {e})",
+                orig_path.display()
+            );
+            n_error += 1;
+        }
+    }
+    if n_error > 0 {
+        log::error!("{n_error} files failed to copy !!!")
+    }
+
+    if keep_work_dir {
+        log::info!(
+            "Left working directory ({}) in place as keep_work_dir = {keep_work_dir}",
+            working_dir.path().display()
+        );
+    } else if n_error > 0 {
+        log::warn!("Left working directory ({}) in place as there were errors copying tarballs back into the production directory", working_dir.path().display());
+    } else {
+        working_dir.disable_cleanup(false);
+    }
+
+    site.set_output_structure(conn, new_layout)
+        .await
+        .with_context(|| {
+            format!("error occurred updating the standard site database entry for {site_id}")
+        })?;
+
+    log::info!("Finished conversion of {site_id} into {new_layout} format");
+
+    Ok(())
+}
+
+async fn update_all_site_tarballs<'j>(
+    config: &Config,
+    site_jobs: &'j [StdSiteJob],
+    working_path: &Path,
+    new_layout: StdOutputStructure,
+    processing_key: JobProcKey,
+) -> anyhow::Result<Vec<(&'j Path, PathBuf)>> {
+    let n_total = site_jobs.len();
+    let mut n_no_tgz = 0;
+    let mut orig_to_new = vec![];
+    for (ijob, job) in site_jobs.iter().enumerate() {
+        let Some(orig_tgz) = job.tarfile.as_deref() else {
+            n_no_tgz += 1;
+            continue;
+        };
+
+        let rel_path = path_to_archive_relative(orig_tgz).with_context(|| {
+            format!(
+                "error occurred making {} into a relative path",
+                orig_tgz.display()
+            )
+        })?;
+        let new_tgz = working_path.join(&rel_path);
+        update_tarball(
+            config,
+            &orig_tgz,
+            &new_tgz,
+            new_layout,
+            processing_key.clone(),
+        )
+        .await
+        .with_context(|| format!("error occurred updating {}", orig_tgz.display()))?;
+
+        orig_to_new.push((orig_tgz, new_tgz));
+        log::info!("Updated {} ({}/{n_total})", orig_tgz.display(), ijob + 1);
+    }
+
+    if n_no_tgz > 0 {
+        log::warn!("{n_no_tgz} jobs did not have a tarball to convert; this likely means that these jobs just have not been packaged yet");
+    }
+
+    Ok(orig_to_new)
+}
+
+fn backup_tarballs(site_jobs: &[StdSiteJob], backup_path: &Path) -> anyhow::Result<()> {
+    let mut n_backed_up = 0;
+    for job in site_jobs.iter() {
+        let Some(orig_tgz) = job.tarfile.as_deref() else {
+            continue;
+        };
+
+        let rel_path = path_to_archive_relative(orig_tgz)
+            .with_context(|| format!("unable to make path {} relative", orig_tgz.display()))?;
+        let bckp_tgz = backup_path.join(rel_path);
+        std::fs::copy(orig_tgz, &bckp_tgz)
+            .with_context(|| format!("error making a backup of {}", orig_tgz.display()))?;
+        n_backed_up += 1;
+    }
+    log::info!(
+        "{n_backed_up} tgz files backed up under {}",
+        backup_path.display()
+    );
     Ok(())
 }
 
@@ -125,11 +287,11 @@ mod tests {
         src_name: &str,
         site_id: &str,
         new_layout: StdOutputStructure,
-    ) -> (tempdir::TempDir, FilesByName, FilesByPath) {
+    ) -> (tempfile::TempDir, FilesByName, FilesByPath) {
         let config =
             make_dummy_config(PathBuf::from(".")).expect("Failed to make test configuration");
 
-        let tmp = tempdir::TempDir::new("test-repack").unwrap();
+        let tmp = tempfile::TempDir::with_prefix("test-repack").unwrap();
         let tgz_in = tmp
             .path()
             .join(format!("{site_id}_ggg_inputs_20250724.tgz"));

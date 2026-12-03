@@ -90,7 +90,7 @@ async fn check_tarballs_for_layout(layout: StdOutputStructure) {
         .await
         .expect("Should be able to get connection from the database pool");
 
-    let tmp = tempdir::TempDir::new("std-site-tarball-test")
+    let tmp = tempfile::TempDir::with_prefix("std-site-tarball-test")
         .expect("Should be able to create a temporary directory");
     let job_output_dir = tmp.path().join(JOB_DIR_NAME);
     copy_dir_recursive(&saved_job_dir(), &job_output_dir);

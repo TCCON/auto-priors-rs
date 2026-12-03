@@ -214,7 +214,7 @@ pub fn get_workspace_testing_dir() -> PathBuf {
 
 #[derive(Debug)]
 pub enum TestRootDir {
-    Temporary(tempdir::TempDir),
+    Temporary(tempfile::TempDir),
     Persistent(PathBuf),
 }
 
@@ -239,7 +239,7 @@ impl TestRootDir {
     }
 
     fn new_temporary(prefix: &str) -> anyhow::Result<Self> {
-        let temp_dir = tempdir::TempDir::new(prefix)?;
+        let temp_dir = tempfile::TempDir::with_prefix(prefix)?;
         Ok(Self::Temporary(temp_dir))
     }
 

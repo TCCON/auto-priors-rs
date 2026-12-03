@@ -1833,7 +1833,7 @@ mod tests {
 
     #[test]
     fn test_get_files_for_tarball() {
-        let tmp = tempdir::TempDir::new("test-get-files-for-tarball").unwrap();
+        let tmp = tempfile::TempDir::with_prefix("test-get-files-for-tarball").unwrap();
         // Canonicalize so that the expected source paths match for both the flat layouts (which
         // use the glob paths as-is) and the tree layouts (which canonicalize them). On macOS,
         // temporary directories are under a symlink (/var -> /private/var).

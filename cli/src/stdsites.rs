@@ -7,7 +7,13 @@ use chrono::{Duration, NaiveDate};
 use clap::{self, Args, Subcommand};
 use itertools::Itertools;
 use log::warn;
-use orm::{config::ProcCfgKey, siteinfo::StdSite, stdsitejobs, utils::DateIterator, MySqlConn};
+use orm::{
+    config::ProcCfgKey,
+    siteinfo::{StdOutputStructure, StdSite},
+    stdsitejobs::{self, swap_tarball_layout},
+    utils::DateIterator,
+    MySqlConn,
+};
 use sqlx::Connection;
 
 /// Manage jobs for the standard sites
@@ -36,6 +42,9 @@ pub enum StdSiteJobActions {
     /// tar files.
     TarFiles,
 
+    /// Change
+    ChangeTarLayout,
+
     /// Flag a range of dates for standard priors regeneration, either for
     /// all sites or a subset
     FlagForRegen(FlagForRegenCli),
@@ -55,6 +64,48 @@ pub enum StdSiteJobActions {
 pub struct UpdateTableCli {
     #[clap(short = 'b', long)]
     not_before: Option<NaiveDate>,
+}
+
+#[derive(Debug, Args)]
+pub struct ChangeTarLayoutCli {
+    /// Which site's tgz files to repack in a new layout
+    site_id: String,
+
+    /// Which layout to use.
+    #[clap(value_enum)]
+    new_layout: StdOutputStructure,
+
+    /// If given the current tarballs will be copied under here
+    /// (with their full paths, so that multiple tarballs for
+    /// the same date don't conflict). Even if not given, the
+    /// operation will be carried out in a working directory
+    /// and the existing files only replaced at the end, once
+    /// everything else has succeeded.
+    #[clap(long, short = 'b')]
+    backup_in: Option<PathBuf>,
+
+    /// The new tarballs are first created in a working directory
+    /// that is usually cleaned up when the work is completed.
+    /// Setting this flag prevents the clean up. Note that the working
+    /// directory is also kept if any errors occur.
+    keep_work_dir: bool,
+}
+
+pub async fn change_tar_layout_cli(
+    conn: &mut MySqlConn,
+    config: &orm::config::Config,
+    cli: ChangeTarLayoutCli,
+) -> anyhow::Result<()> {
+    swap_tarball_layout::change_std_site_tar_layout(
+        conn,
+        config,
+        &cli.site_id,
+        cli.new_layout,
+        cli.backup_in.as_deref(),
+        orm::jobs::JobProcKey::Default,
+        cli.keep_work_dir,
+    )
+    .await
 }
 
 #[derive(Debug, Args)]

@@ -902,16 +902,16 @@ fn make_ginput_test_config() -> orm::config::Config {
 
 fn setup_test_input_files(
     config: &mut orm::config::Config,
-) -> (tempdir::TempDir, tempdir::TempDir) {
+) -> (tempfile::TempDir, tempfile::TempDir) {
     let testing_dir = get_ginput_testing_dir();
     let test_input_files = [
         testing_dir.join("input-files").join("alt_met.txt"),
         testing_dir.join("input-files").join("std_met.txt"),
     ];
 
-    let tmp_input_dir = tempdir::TempDir::new_in(&testing_dir, "tmp-input-files")
+    let tmp_input_dir = tempfile::TempDir::with_prefix_in("tmp-input-files", &testing_dir)
         .expect("Should be able to create temporary input file directory");
-    let tmp_parsed_dir = tempdir::TempDir::new_in(&testing_dir, "tmp-input-files-parsed")
+    let tmp_parsed_dir = tempfile::TempDir::with_prefix_in("tmp-input-files-parsed", &testing_dir)
         .expect("Should be able to create temporary parsed input file directory");
 
     for src in test_input_files {

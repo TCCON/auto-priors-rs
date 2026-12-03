@@ -532,7 +532,7 @@ mod tests {
     /// has the expected kind of .map file.
     fn check_tarball(tarball_name: &str, expected_maps: ExpectedMaps) {
         let tarball = test_data_orm_tarball_path(tarball_name);
-        let tmp = tempdir::TempDir::new("test-tarball-contents").unwrap();
+        let tmp = tempfile::TempDir::with_prefix("test-tarball-contents").unwrap();
         utils::unpack_tarball(&tarball, tmp.path()).unwrap();
         let contents = file_sets_under_dir(tmp.path()).unwrap();
 
@@ -647,8 +647,8 @@ mod tests {
 
     /// Unpack `tarball_name` into a new temporary directory and return the directory and
     /// the paths of all files with extension `ext` in it.
-    fn unpack_and_find(tarball_name: &str, ext: &str) -> (tempdir::TempDir, Vec<PathBuf>) {
-        let tmp = tempdir::TempDir::new("test-tarball-contents").unwrap();
+    fn unpack_and_find(tarball_name: &str, ext: &str) -> (tempfile::TempDir, Vec<PathBuf>) {
+        let tmp = tempfile::TempDir::with_prefix("test-tarball-contents").unwrap();
         utils::unpack_tarball(&test_data_orm_tarball_path(tarball_name), tmp.path()).unwrap();
         let mut files = Vec::new();
         utils::list_files_recursive(tmp.path(), &mut files).unwrap();

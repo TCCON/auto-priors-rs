@@ -871,6 +871,29 @@ impl StdSiteJob {
         Ok(ssjob)
     }
 
+    /// Get all standard site job entries for a given site.
+    ///
+    /// Note that if there are multiple processing streams, their
+    /// rows may be comingled in the returned data. Likewise, jobs
+    /// in any state may be returned.
+    pub async fn get_std_jobs_for_site(
+        conn: &mut MySqlConn,
+        site_id: &str,
+    ) -> anyhow::Result<Vec<Self>> {
+        let rows = sqlx::query_as!(
+            QStdSiteJob,
+            "SELECT * FROM v_StdSiteJobs WHERE site_id = ?",
+            site_id
+        )
+        .fetch_all(conn)
+        .await?
+        .into_iter()
+        .map(|q| StdSiteJob::from(q))
+        .collect_vec();
+
+        Ok(rows)
+    }
+
     /// Get the standard site job entry for the given site on the given date and
     /// for a given processing key.
     ///
