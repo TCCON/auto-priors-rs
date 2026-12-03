@@ -13,7 +13,7 @@ use strum::VariantArray;
 use crate::{
     config::Config,
     jobs::Job,
-    stdsitejobs::{info_from_std_tarball_name, site_id_and_date_from_std_tarball_name},
+    stdsitejobs::site_id_and_date_from_std_tarball_name,
     utils::{self, parse_filename_datetime},
 };
 
@@ -70,6 +70,10 @@ impl PriorFileKind {
             PriorFileKind::MapTxt | PriorFileKind::MapNc => "maps-vertical",
         }
     }
+
+    pub fn map_file_kinds() -> &'static [Self] {
+        &[Self::MapTxt, Self::MapNc]
+    }
 }
 
 pub trait GinputOutputTree {
@@ -84,17 +88,19 @@ pub trait GinputOutputTree {
 }
 
 pub struct ExtractedTarball {
-    extract_dir: PathBuf,
+    pub extract_dir: PathBuf,
     pub site_id: String,
+    pub date: NaiveDate,
 }
 
 impl ExtractedTarball {
     pub(crate) fn extract(tarball: &Path, extract_dir: PathBuf) -> anyhow::Result<Self> {
         utils::unpack_tarball(tarball, &extract_dir)?;
-        let (site_id, _) = site_id_and_date_from_std_tarball_name(tarball)?;
+        let (site_id, date) = site_id_and_date_from_std_tarball_name(tarball)?;
         Ok(Self {
             extract_dir,
             site_id,
+            date,
         })
     }
 }
@@ -148,6 +154,42 @@ impl GinputOutputTree for ExtractedTarball {
 }
 
 fn infer_met_from_mod_file(mod_file: &Path) -> anyhow::Result<Option<String>> {
+    // Prefer to infer the met subdir from the existing directory structure, if possible.
+    // That way, we don't change that directory when we repack the tar file.
+    // Only if we aren't in a tree structure do we infer it from the .mod file's header,
+    // which might change the met subdir if the .mod file has mixed sources.
+    if let Some(met) = infer_met_from_mod_file_path(mod_file)? {
+        Ok(Some(met))
+    } else {
+        infer_met_from_mod_file_header(mod_file)
+    }
+}
+
+fn infer_met_from_mod_file_path(mod_file: &Path) -> anyhow::Result<Option<String>> {
+    if mod_file_in_tree(mod_file) {
+        // We're in a tree format which should be met/site/vertical/*.mod, so infer the
+        // met as the component 3 steps up
+        let met_name = mod_file
+            .canonicalize()?
+            .ancestors()
+            .nth(3)
+            .and_then(|p| p.file_name())
+            .map(|name| name.to_string_lossy().to_string());
+        Ok(met_name)
+    } else {
+        Ok(None)
+    }
+}
+
+pub(crate) fn mod_file_in_tree(mod_file: &Path) -> bool {
+    let parent_dir_name = mod_file
+        .parent()
+        .and_then(|p| p.file_name())
+        .map(|name| name.to_string_lossy());
+    parent_dir_name.is_some_and(|name| name == PriorFileKind::Mod.tree_subdir())
+}
+
+fn infer_met_from_mod_file_header(mod_file: &Path) -> anyhow::Result<Option<String>> {
     let f = std::fs::File::open(mod_file)?;
     let rdr = BufReader::new(f);
     let mut met = None;
@@ -449,6 +491,14 @@ mod tests {
         None,
         Txt,
         Nc,
+    }
+
+    #[test]
+    fn test_maps_same_subdir() {
+        assert_eq!(
+            PriorFileKind::MapTxt.tree_subdir(),
+            PriorFileKind::MapNc.tree_subdir(),
+            ".map and .map.nc files no longer have the same tree subdirectory. This assumption is used throughout the code; if it no longer holds, review uses of PriorFileKind::MapTxt.tree_subdir() and ::MapNc.tree_subdir()");
     }
 
     /// List the regular files in a tarball that should end up in a [`FileSet`], as paths

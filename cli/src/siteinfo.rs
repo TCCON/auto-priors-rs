@@ -135,12 +135,12 @@ pub struct EditSiteCli {
     #[clap(long = "type")]
     site_type: Option<SiteType>,
 
-    /// If given, the new output structure ("FlatModVmr", "FlatAll", "TreeModVmr", or "TreeAll")
-    /// for this site. The "Flat" structures will put all the files in the root of the tarball,
-    /// while the "Tree" structure retain ginputs `fpit/xx/*` directory structure. The "ModVmr"
-    /// options only keep the `.mod` and `.vmr` files, while the "All" structures include the
-    /// `.map` files as well.
-    #[clap(long = "output")]
+    /// If given, the new output structure
+    /// for this site. The "flat" structures will put all the files in the root of the tarball,
+    /// while the "tree" structure retain ginputs `fpit/xx/*` directory structure. The "mod-vmr"
+    /// options only keep the `.mod` and `.vmr` files, while the "all" structures include the
+    /// `.map` files as well, and "all-map-nc" uses `.map.nc` files instead of `.map` files.
+    #[clap(long = "output", value_enum)]
     output_structure: Option<StdOutputStructure>,
 }
 

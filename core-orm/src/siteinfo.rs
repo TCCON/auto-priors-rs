@@ -111,7 +111,7 @@ impl Display for SiteType {
 ///
 /// There are multiple variants for both flat and tree structures which
 /// define which kind of MAP files (if any) are included.
-#[derive(Debug, Type, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[derive(Debug, Type, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, clap::ValueEnum)]
 #[repr(i8)] // NB: SQL enums start at 1
 pub enum StdOutputStructure {
     /// Store only the `.mod` and `.vmr` files in a flat tarball (no directory structure)
@@ -326,6 +326,8 @@ impl StdOutputStructure {
         for set in files {
             let met_subdir = output_tree.met_subdir_for_file_set(&set)?;
 
+            let mut found_kinds = vec![];
+            let mod_file = set.mod_file.clone(); // need for the warning below
             for (file_kind, f) in set.into_iter() {
                 if included_kinds.contains(&file_kind) {
                     let src_path = f.canonicalize()?;
@@ -346,9 +348,17 @@ impl StdOutputStructure {
                         .join(file_kind.tree_subdir())
                         .join(file_name);
                     tarball_file_map.push((src_path, dest_path));
+                    found_kinds.push(file_kind);
+                }
+            }
+
+            for kind in included_kinds {
+                if !found_kinds.contains(kind) {
+                    log::warn!("No {kind} file found corresponding to .mod file {}; expected for tarball type {self}", mod_file.display());
                 }
             }
         }
+
         Ok(())
     }
 
@@ -373,6 +383,7 @@ impl StdOutputStructure {
         Ok(())
     }
 
+    #[allow(dead_code)] // used in tests
     pub(crate) fn from_tarball(targz: &Path) -> anyhow::Result<Self> {
         let mut is_tree = false;
         let mut has_map_txt = false;

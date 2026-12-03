@@ -1,20 +1,37 @@
 //! Convert existing standard site tarballs between the two tarball structures, flat and tree.
 use std::path::Path;
 
+use anyhow::Context;
+
 use crate::{
-    config::Config, jobs::ginput_output::ExtractedTarball, siteinfo::StdOutputStructure, utils,
+    config::Config,
+    jobs::{call_ginput_add_map::start_add_map_job, ginput_output::ExtractedTarball, JobProcKey},
+    siteinfo::StdOutputStructure,
 };
 
-pub fn update_tarball(
+pub async fn update_tarball(
     config: &Config,
     tgz_in: &Path,
     tgz_out: &Path,
     new_layout: StdOutputStructure,
+    processing_key: JobProcKey,
 ) -> anyhow::Result<()> {
-    let curr_layout = StdOutputStructure::from_tarball(tgz_in)?;
-
     let work_dir = tempdir::TempDir::new("auto-mod-rs-repack")?;
-    let extracted_tree = ExtractedTarball::extract(tgz_in, work_dir.path().to_path_buf())?;
+    let work_path = work_dir.path();
+    let extracted_tree = ExtractedTarball::extract(tgz_in, work_path.to_path_buf())?;
+
+    // This will figure out if any map files need added and only execute ginput if so
+    start_add_map_job(
+        work_path.to_path_buf(),
+        new_layout.included_files().to_vec(),
+        extracted_tree.site_id.clone(),
+        processing_key,
+        Some(extracted_tree.date),
+        config.to_owned(),
+    )
+    .await
+    .with_context(|| format!("error starting add-map job for {}", tgz_in.display()))?
+    .with_context(|| format!("error executing add-map job for {}", tgz_in.display()))?;
 
     new_layout.make_std_site_tarball_from_tree(
         tgz_out,
@@ -24,6 +41,17 @@ pub fn update_tarball(
 
     Ok(())
 }
+
+// fn needs_map_files(curr_layout: StdOutputStructure, new_layout: StdOutputStructure) -> bool {
+//     let old_file_kinds = curr_layout.included_files();
+//     let new_file_kinds = new_layout.included_files();
+//     for kind in PriorFileKind::map_file_kinds() {
+//         if new_file_kinds.contains(kind) && !old_file_kinds.contains(kind) {
+//             return true;
+//         }
+//     }
+//     return false;
+// }
 
 #[cfg(test)]
 mod tests {
@@ -95,7 +123,7 @@ mod tests {
     /// file name), repack it to `new_layout`, and return the temporary directory (to keep it
     /// alive), the source tarball's files keyed by file name, and the output tarball's files
     /// keyed by path.
-    fn repack_test_tarball(
+    async fn repack_test_tarball(
         src_name: &str,
         site_id: &str,
         new_layout: StdOutputStructure,
@@ -114,7 +142,10 @@ mod tests {
         std::fs::create_dir(tgz_out.parent().unwrap()).unwrap();
         std::fs::copy(test_data_orm_tarball_path(src_name), &tgz_in).unwrap();
 
-        update_tarball(&config, &tgz_in, &tgz_out, new_layout).unwrap();
+        let processing_key = JobProcKey::Default;
+        update_tarball(&config, &tgz_in, &tgz_out, new_layout, processing_key)
+            .await
+            .unwrap();
         assert!(
             tgz_out.exists(),
             "{src_name}: output tarball was not created"
@@ -167,8 +198,8 @@ mod tests {
         }
     }
 
-    fn check_tree_to_flat(src_name: &str, new_layout: StdOutputStructure) {
-        let (_tmp, src_files, out_files) = repack_test_tarball(src_name, "xx", new_layout);
+    async fn check_tree_to_flat(src_name: &str, new_layout: StdOutputStructure) {
+        let (_tmp, src_files, out_files) = repack_test_tarball(src_name, "xx", new_layout).await;
         check_repacked_files(src_name, new_layout, &src_files, &out_files);
         for path in out_files.keys() {
             assert_eq!(
@@ -185,9 +216,9 @@ mod tests {
     /// updated to include those lines, this will need to change.
     const EXPECTED_TREE_MET: &str = "fpit";
 
-    fn check_flat_to_tree(src_name: &str, new_layout: StdOutputStructure) {
+    async fn check_flat_to_tree(src_name: &str, new_layout: StdOutputStructure) {
         let site_id = "ci";
-        let (_tmp, src_files, out_files) = repack_test_tarball(src_name, site_id, new_layout);
+        let (_tmp, src_files, out_files) = repack_test_tarball(src_name, site_id, new_layout).await;
         check_repacked_files(src_name, new_layout, &src_files, &out_files);
 
         for (name, data) in src_files.iter().filter(|(n, _)| n.ends_with(".mod")) {
@@ -246,53 +277,53 @@ mod tests {
         );
     }
 
-    #[test]
-    fn test_repack_tree_no_map_to_flat_mod_vmr() {
-        check_tree_to_flat("tree_no_map.tgz", StdOutputStructure::FlatModVmr);
+    #[tokio::test]
+    async fn test_repack_tree_no_map_to_flat_mod_vmr() {
+        check_tree_to_flat("tree_no_map.tgz", StdOutputStructure::FlatModVmr).await;
     }
 
-    #[test]
-    fn test_repack_tree_txt_map_to_flat_all() {
-        check_tree_to_flat("ua_ggg_inputs_20250724.tgz", StdOutputStructure::FlatAll);
+    #[tokio::test]
+    async fn test_repack_tree_txt_map_to_flat_all() {
+        check_tree_to_flat("ua_ggg_inputs_20250724.tgz", StdOutputStructure::FlatAll).await;
     }
 
-    #[test]
-    fn test_repack_tree_txt_map_to_flat_mod_vmr_drops_map() {
-        check_tree_to_flat("ua_ggg_inputs_20250724.tgz", StdOutputStructure::FlatModVmr);
+    #[tokio::test]
+    async fn test_repack_tree_txt_map_to_flat_mod_vmr_drops_map() {
+        check_tree_to_flat("ua_ggg_inputs_20250724.tgz", StdOutputStructure::FlatModVmr).await;
     }
 
-    #[test]
-    fn test_repack_tree_nc_map_to_flat_nc_map() {
-        check_tree_to_flat("tree_nc_map.tgz", StdOutputStructure::FlatAllMapNc);
+    #[tokio::test]
+    async fn test_repack_tree_nc_map_to_flat_nc_map() {
+        check_tree_to_flat("tree_nc_map.tgz", StdOutputStructure::FlatAllMapNc).await;
     }
 
-    #[test]
-    fn test_repack_tree_nc_map_to_flat_mod_vmr_drops_map() {
-        check_tree_to_flat("tree_nc_map.tgz", StdOutputStructure::FlatModVmr);
+    #[tokio::test]
+    async fn test_repack_tree_nc_map_to_flat_mod_vmr_drops_map() {
+        check_tree_to_flat("tree_nc_map.tgz", StdOutputStructure::FlatModVmr).await;
     }
 
-    #[test]
-    fn test_repack_flat_no_map_to_tree_mod_vmr() {
-        check_flat_to_tree("ci_ggg_inputs_20250724.tgz", StdOutputStructure::TreeModVmr);
+    #[tokio::test]
+    async fn test_repack_flat_no_map_to_tree_mod_vmr() {
+        check_flat_to_tree("ci_ggg_inputs_20250724.tgz", StdOutputStructure::TreeModVmr).await;
     }
 
-    #[test]
-    fn test_repack_flat_txt_map_to_tree_all() {
-        check_flat_to_tree("flat_txt_map.tgz", StdOutputStructure::TreeAll);
+    #[tokio::test]
+    async fn test_repack_flat_txt_map_to_tree_all() {
+        check_flat_to_tree("flat_txt_map.tgz", StdOutputStructure::TreeAll).await;
     }
 
-    #[test]
-    fn test_repack_flat_txt_map_to_tree_mod_vmr_drops_map() {
-        check_flat_to_tree("flat_txt_map.tgz", StdOutputStructure::TreeModVmr);
+    #[tokio::test]
+    async fn test_repack_flat_txt_map_to_tree_mod_vmr_drops_map() {
+        check_flat_to_tree("flat_txt_map.tgz", StdOutputStructure::TreeModVmr).await;
     }
 
-    #[test]
-    fn test_repack_flat_nc_map_to_tree_nc_map() {
-        check_flat_to_tree("flat_nc_map.tgz", StdOutputStructure::TreeAllMapNc);
+    #[tokio::test]
+    async fn test_repack_flat_nc_map_to_tree_nc_map() {
+        check_flat_to_tree("flat_nc_map.tgz", StdOutputStructure::TreeAllMapNc).await;
     }
 
-    #[test]
-    fn test_repack_flat_nc_map_to_tree_mod_vmr_drops_map() {
-        check_flat_to_tree("flat_nc_map.tgz", StdOutputStructure::TreeModVmr);
+    #[tokio::test]
+    async fn test_repack_flat_nc_map_to_tree_mod_vmr_drops_map() {
+        check_flat_to_tree("flat_nc_map.tgz", StdOutputStructure::TreeModVmr).await;
     }
 }

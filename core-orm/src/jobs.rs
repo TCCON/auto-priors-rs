@@ -21,6 +21,7 @@ use sqlx::{self, Acquire, FromRow, Type};
 use tabled::Tabled;
 use tokio::task::JoinHandle;
 
+pub(crate) mod call_ginput_add_map;
 pub mod ginput_output;
 mod requests;
 
@@ -37,6 +38,7 @@ use crate::{
     config::{Config, EmailConfig, GinputCfgKey, ProcCfgKey},
     downloading::ReqwestDownloader,
     error::{JobAddError, JobError, JobPriorityError, JobResult},
+    jobs::call_ginput_add_map::GinputAddMapsArgs,
     siteinfo, utils, MySqlConn, PoolWrapper,
 };
 
@@ -2214,6 +2216,11 @@ trait InnerGinputRunner: Display + Send + Sync {
         simulation_delay: Option<u32>,
     ) -> JobResult<()>;
     async fn run_lut_regen(&self) -> JobResult<()>;
+    async fn run_add_maps(
+        &self,
+        ginput_args: &GinputAddMapsArgs,
+        working_path: &Path,
+    ) -> JobResult<()>;
 }
 
 pub struct ShellGinputRunner {
@@ -2274,6 +2281,54 @@ impl InnerGinputRunner for ShellGinputRunner {
             .status()
             .await
             .map_err(|e| JobError::RunDirectoryError(e))?;
+
+        if status.success() {
+            Ok(())
+        } else if let Some(code) = status.code() {
+            Err(JobError::GinputFailureError(code))
+        } else {
+            Err(JobError::WasCancelled)
+        }
+    }
+
+    async fn run_add_maps(
+        &self,
+        ginput_args: &GinputAddMapsArgs,
+        working_path: &Path,
+    ) -> JobResult<()> {
+        log::debug!("Running an add-map job in {}", working_path.display());
+        let (args_file, stdout_path, stderr_path) = add_map_arg_log_files(working_path);
+        let stdout_file =
+            std::fs::File::create(stdout_path).map_err(|e| JobError::RunDirectoryError(e))?;
+        let log_stdout = Stdio::from(stdout_file);
+        let stderr_file =
+            std::fs::File::create(stderr_path).map_err(|e| JobError::RunDirectoryError(e))?;
+        let log_stderr = Stdio::from(stderr_file);
+
+        log::debug!("Creating argument file at {}", args_file.display());
+        let args_file_h =
+            std::fs::File::create(&args_file).map_err(|e| JobError::RunDirectoryError(e))?;
+        serde_json::to_writer_pretty(args_file_h, ginput_args)?;
+
+        log::debug!(
+            "Starting add-map job with ginput at {}",
+            self.run_ginput_path.display()
+        );
+        let status = tokio::process::Command::new(&self.run_ginput_path)
+            .arg("auto")
+            .arg("add-map")
+            .arg(&args_file)
+            .stdout(log_stdout)
+            .stderr(log_stderr)
+            .status()
+            .await
+            .map_err(|e| {
+                log::error!(
+                    "Error occurred running '{} auto add-map': {e}",
+                    self.run_ginput_path.display()
+                );
+                JobError::RunDirectoryError(e)
+            })?;
 
         if status.success() {
             Ok(())
@@ -2350,6 +2405,18 @@ pub fn run_arg_file(save_path: &Path, start_date: NaiveDate) -> PathBuf {
     save_path.join(format!("ginput_run_args_{}.json", start_date))
 }
 
+pub fn add_map_arg_log_files(working_path: &Path) -> (PathBuf, PathBuf, PathBuf) {
+    let now = chrono::Local::now();
+    let fmt = now.format("%Y%m%dT%H%M%S");
+    let arg_name = format!("ginput_add_maps_args_{}.json", fmt);
+    let arg_file = working_path.join(arg_name);
+    let stdout_name = format!("ginput_add_maps_log_{}.out", fmt);
+    let stdout_file = working_path.join(stdout_name);
+    let stderr_name = format!("ginput_add_maps_log_{}.err", fmt);
+    let stderr_file = working_path.join(stderr_name);
+    (arg_file, stdout_file, stderr_file)
+}
+
 #[derive(Debug, Serialize)]
 pub struct GinputAutomationArgs {
     job_id: i32,
@@ -2404,12 +2471,13 @@ async fn run_priors_gen_job(pool: PoolWrapper, mut job: Job, config: Config) -> 
             )
         });
         let ginput_args = res?;
-        let runner = get_runner_for_date(date, &job, &config).with_context(|| {
-            format!(
-                "Error occurred setting up inner runner for date {date} in job {}",
-                job.job_id
-            )
-        })?;
+        let runner =
+            get_runner_for_date(Some(date), &job.processing_key, &config).with_context(|| {
+                format!(
+                    "Error occurred setting up inner runner for date {date} in job {}",
+                    job.job_id
+                )
+            })?;
         info!("Running {date} for job {} using {runner}", job.job_id);
         runner
             .run_gen_priors_for_date(ginput_args, config.get_sim_delay())
@@ -2571,26 +2639,28 @@ async fn run_o2_update_job(config: Config) -> anyhow::Result<()> {
 }
 
 fn get_runner_for_date(
-    date: NaiveDate,
-    job: &Job,
+    date: Option<NaiveDate>,
+    processing_key: &JobProcKey,
     config: &Config,
 ) -> anyhow::Result<Box<dyn InnerGinputRunner>> {
-    let proc_cfg_key = if let JobProcKey::Specified(key) = &job.processing_key {
+    let proc_cfg_key = if let JobProcKey::Specified(key) = processing_key {
         key
-    } else {
-        let defaults = config.get_defaults_for_date(date)
-            .with_context(|| format!("Could not get defaults for date {date}; occurred while trying to start ginput for job {}", job.job_id))?;
+    } else if let Some(d) = date {
+        let defaults = config
+            .get_defaults_for_date(d)
+            .with_context(|| format!("Could not get defaults for date {d}"))?;
         &defaults.processing_configuration
+    } else {
+        anyhow::bail!("date must be Some() or processing_key must not be Default")
     };
 
-    let proc_cfg = config.processing_configuration.get(proc_cfg_key)
-        .ok_or_else(|| anyhow!("Processing key '{proc_cfg_key}' for date {date} of job {} not defined in the config file", job.job_id))?;
+    let proc_cfg = config
+        .processing_configuration
+        .get(proc_cfg_key)
+        .ok_or_else(|| anyhow!("Processing key '{proc_cfg_key}' not defined in the config file"))?;
     let ginput_key = &proc_cfg.ginput;
     let ginput = config.execution.ginput.get(ginput_key).ok_or_else(|| {
-        anyhow::anyhow!(
-            "Ginput key '{ginput_key}', required by job #{}, is not defined in the configuration",
-            job.job_id
-        )
+        anyhow::anyhow!("Ginput key '{ginput_key}' is not defined in the configuration")
     })?;
 
     Ok(get_runner_for_ginput(ginput))

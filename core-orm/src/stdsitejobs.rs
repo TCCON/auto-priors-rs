@@ -28,7 +28,7 @@ use crate::siteinfo::{self, SiteType, StdOutputStructure};
 use crate::utils::DateIterator;
 use crate::MySqlConn;
 
-mod swap_tarball_layout;
+pub mod swap_tarball_layout;
 
 #[derive(Debug, Type, Clone, Copy, Serialize, Deserialize, PartialEq, Eq)]
 #[repr(i8)]

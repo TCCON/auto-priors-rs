@@ -9,8 +9,6 @@ use anyhow::Context;
 use chrono::{Duration, NaiveDate, NaiveDateTime};
 use itertools::Itertools;
 
-use crate::jobs::ginput_output::ExtractedTarball;
-
 /// Return `true` if two (possibly open ended) date ranges overlap
 ///
 /// Note that this assumes that the end date is exclusive, thus if

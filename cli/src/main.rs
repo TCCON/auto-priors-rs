@@ -14,6 +14,7 @@ use tccon_priors_cli::email::{self, EmailActions, EmailCli};
 use tccon_priors_cli::input_files::{self, InputFilesActions, InputFilesCli};
 use tccon_priors_cli::jobs::{self, JobActions, JobCli};
 use tccon_priors_cli::met_download::{self, MetActions, MetCli};
+use tccon_priors_cli::repack_tarballs::{self, RepackTarballsActions, RepackTarballsCli};
 use tccon_priors_cli::siteinfo::{self, StdSiteActions, StdSiteCli};
 use tccon_priors_cli::stdsites::{self, StdSiteJobActions, StdSiteJobCli};
 use tokio;
@@ -36,6 +37,7 @@ enum Commands {
     Email(EmailCli),
     SiteInfo(StdSiteCli),
     SiteJobs(StdSiteJobCli),
+    RepackTgz(RepackTarballsCli),
     Config(ConfigCli),
     Db(DbCli),
     Completions(CompletionsCli),
@@ -391,6 +393,13 @@ async fn main() -> anyhow::Result<()> {
             let mut conn = db.get_connection().await?;
             let loaded_config = load_config()?;
             stdsites::update_processing_key_cli(&mut conn, &loaded_config, subargs).await?;
+        }
+
+        Commands::RepackTgz(RepackTarballsCli {
+            command: RepackTarballsActions::Repack(subargs),
+        }) => {
+            let loaded_config = load_config()?;
+            repack_tarballs::repack_tarballs_cli(&loaded_config, subargs).await?;
         }
 
         Commands::SiteInfo(StdSiteCli {
