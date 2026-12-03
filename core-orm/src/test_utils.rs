@@ -244,10 +244,34 @@ impl TestRootDir {
     }
 
     fn new_persistent(root: &str, prefix: &str) -> anyhow::Result<Self> {
-        let p = PathBuf::from(root).join(prefix);
+        let pwd = env::var("PWD").ok();
+        let p = resolve_persistent_root(root, prefix, pwd.as_deref());
+        log::debug!("Persistent test directory is {}", p.display());
         std::fs::create_dir_all(&p)?;
         Ok(Self::Persistent(p))
     }
+}
+
+/// Get the persistent test directory for `prefix` under `root`.
+///
+/// Cargo runs tests from each crate's directory, so a relative `root` is resolved against
+/// `pwd` (the shell's `PWD`, which is the directory `cargo test` was run from) instead. If
+/// `pwd` is not set or not absolute, a relative `root` is resolved against the workspace root.
+fn resolve_persistent_root(root: &str, prefix: &str, pwd: Option<&str>) -> PathBuf {
+    let root = Path::new(root);
+    let root = if root.is_absolute() {
+        root.to_path_buf()
+    } else if let Some(pwd) = pwd.map(Path::new).filter(|p| p.is_absolute()) {
+        pwd.join(root)
+    } else {
+        log::warn!(
+            "PWD is not set to an absolute path, so the relative test file root '{}' will be resolved against the workspace root",
+            root.display()
+        );
+        get_workspace_root_dir().join(root)
+    };
+    // Remove "." components (e.g. from "./MANUAL_TESTS") so the path is tidy in log messages.
+    root.components().collect::<PathBuf>().join(prefix)
 }
 
 fn get_env_var(varname: &str) -> Option<String> {
@@ -425,3 +449,45 @@ pub use multiline_sql;
 pub use multiline_sql_init;
 #[allow(unused_imports)]
 pub use multiline_sql_init_pool;
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn test_persistent_root_relative_uses_pwd() {
+        // Cargo runs tests from each crate's directory, but PWD is the directory
+        // `cargo test` was run from, which is what a user means by a relative path.
+        let root = resolve_persistent_root("./MANUAL_TESTS/out", "pfx", Some("/home/me/proj"));
+        assert_eq!(root, PathBuf::from("/home/me/proj/MANUAL_TESTS/out/pfx"));
+    }
+
+    #[test]
+    fn test_persistent_root_relative_without_pwd_uses_workspace_root() {
+        let root = resolve_persistent_root("MANUAL_TESTS/out", "pfx", None);
+        assert_eq!(
+            root,
+            get_workspace_root_dir()
+                .join("MANUAL_TESTS/out")
+                .join("pfx")
+        );
+    }
+
+    #[test]
+    fn test_persistent_root_relative_ignores_relative_pwd() {
+        // A relative PWD can't tell us where we are, so fall back on the workspace root.
+        let root = resolve_persistent_root("MANUAL_TESTS/out", "pfx", Some("not/absolute"));
+        assert_eq!(
+            root,
+            get_workspace_root_dir()
+                .join("MANUAL_TESTS/out")
+                .join("pfx")
+        );
+    }
+
+    #[test]
+    fn test_persistent_root_absolute_unchanged() {
+        let root = resolve_persistent_root("/abs/root", "pfx", Some("/home/me/proj"));
+        assert_eq!(root, PathBuf::from("/abs/root/pfx"));
+    }
+}
