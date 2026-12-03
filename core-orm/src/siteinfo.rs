@@ -16,7 +16,15 @@ use serde::{Deserialize, Serialize};
 use sqlx::{self, Connection, FromRow, Type};
 use tabled::Tabled;
 
-use crate::{config::Config, jobs::Job, stdsitejobs::StdSiteJob, utils};
+use crate::{
+    config::Config,
+    jobs::{
+        ginput_output::{FileSet, GinputOutputTree, JobOutputTree, PriorFileKind},
+        Job,
+    },
+    stdsitejobs::StdSiteJob,
+    utils,
+};
 
 use super::MySqlConn;
 
@@ -179,25 +187,19 @@ impl StdOutputStructure {
         }
     }
 
-    pub fn include_txt_map(&self) -> bool {
+    pub(crate) fn included_files(&self) -> &'static [PriorFileKind] {
         match self {
-            StdOutputStructure::FlatModVmr => false,
-            StdOutputStructure::FlatAll => true,
-            StdOutputStructure::FlatAllMapNc => false,
-            StdOutputStructure::TreeModVmr => false,
-            StdOutputStructure::TreeAll => true,
-            StdOutputStructure::TreeAllMapNc => false,
-        }
-    }
-
-    pub fn include_nc_map(&self) -> bool {
-        match self {
-            StdOutputStructure::FlatModVmr => false,
-            StdOutputStructure::FlatAll => false,
-            StdOutputStructure::FlatAllMapNc => true,
-            StdOutputStructure::TreeModVmr => false,
-            StdOutputStructure::TreeAll => false,
-            StdOutputStructure::TreeAllMapNc => true,
+            StdOutputStructure::FlatModVmr | StdOutputStructure::TreeModVmr => {
+                &[PriorFileKind::Mod, PriorFileKind::Vmr]
+            }
+            StdOutputStructure::FlatAll | StdOutputStructure::TreeAll => &[
+                PriorFileKind::Mod,
+                PriorFileKind::Vmr,
+                PriorFileKind::MapTxt,
+            ],
+            StdOutputStructure::FlatAllMapNc | StdOutputStructure::TreeAllMapNc => {
+                &[PriorFileKind::Mod, PriorFileKind::Vmr, PriorFileKind::MapNc]
+            }
         }
     }
 
@@ -229,7 +231,7 @@ impl StdOutputStructure {
     /// - if trying to create the site subdirectory fails,
     /// - if identifying the files to go into the tarball fails (due to an I/O or database error),
     /// - if writing the tarball fails.
-    pub fn make_std_site_tarball(
+    pub fn make_std_site_tarball_for_job(
         &self,
         root_save_dir: &Path,
         site_id: &str,
@@ -254,277 +256,119 @@ impl StdOutputStructure {
                 date.format("%Y%m%d")
             ));
 
-            let files_for_tarball = self.get_files_for_tarball(job, Some(site_id), config, date)?;
-
-            // Clever combination of tar archive builder and gzip compressor taken from
-            // https://stackoverflow.com/a/46521163
-            let tgz_file = std::fs::File::create(&tarball).with_context(|| {
-                format!(
-                    "Error occurred trying to create the initial .tgz file for job {}",
-                    job.job_id
-                )
-            })?;
-            let encoder = flate2::write::GzEncoder::new(tgz_file, flate2::Compression::default());
-            let mut archive = tar::Builder::new(encoder);
-
-            for (src, dest) in files_for_tarball {
-                archive.append_path_with_name(src, dest)?;
-            }
-
-            let encoder = archive.into_inner().with_context(|| {
-                format!(
-                    "Error occurred while trying to finalize tar archive for job {}",
-                    job.job_id
-                )
-            })?;
-
-            // Unsure if this is needed, but doesn't seem to hurt
-            encoder.finish().with_context(|| {
-                format!(
-                    "Error occurred while trying to finalize the gzip compression for job {}",
-                    job.job_id
-                )
-            })?;
-
+            let files_for_tarball =
+                self.get_job_files_for_tarball_by_date(job, site_id, config, date)?;
+            utils::write_tgz(&tarball, files_for_tarball)
+                .with_context(|| format!("Error creating tarball for job {}", job.job_id))?;
             tarball_files.push(tarball);
         }
 
         Ok(tarball_files)
     }
 
-    pub fn get_files_for_tarball(
+    pub fn make_std_site_tarball_from_tree<O: GinputOutputTree>(
+        &self,
+        tgz_out: &Path,
+        site_id: &str,
+        output_tree: &O,
+    ) -> anyhow::Result<()> {
+        let files_for_tarball = self.get_files(output_tree, site_id, None)?;
+        utils::write_tgz(tgz_out, files_for_tarball)
+    }
+
+    pub fn get_job_files_for_tarball_by_date(
         &self,
         job: &Job,
-        site_id: Option<&str>,
+        site_id: &str,
         config: &crate::config::Config,
         date: NaiveDate,
     ) -> anyhow::Result<Vec<(PathBuf, PathBuf)>> {
-        let site_ids = if let Some(sid) = site_id {
-            vec![sid]
-        } else {
-            job.site_id.iter().map(|s| s.as_str()).collect_vec()
-        };
-        match self {
-            StdOutputStructure::FlatModVmr => Self::get_files(
-                Self::add_files_flat,
-                job,
-                &site_ids,
-                config,
-                date,
-                true,
-                true,
-                false,
-                false,
-            ),
-            StdOutputStructure::FlatAll => Self::get_files(
-                Self::add_files_flat,
-                job,
-                &site_ids,
-                config,
-                date,
-                true,
-                true,
-                true,
-                false,
-            ),
-            StdOutputStructure::FlatAllMapNc => Self::get_files(
-                Self::add_files_flat,
-                job,
-                &site_ids,
-                config,
-                date,
-                true,
-                true,
-                false,
-                true,
-            ),
-            StdOutputStructure::TreeModVmr => Self::get_files(
-                Self::add_files_in_tree,
-                job,
-                &site_ids,
-                config,
-                date,
-                true,
-                true,
-                false,
-                false,
-            ),
-            StdOutputStructure::TreeAll => Self::get_files(
-                Self::add_files_in_tree,
-                job,
-                &site_ids,
-                config,
-                date,
-                true,
-                true,
-                true,
-                false,
-            ),
-            StdOutputStructure::TreeAllMapNc => Self::get_files(
-                Self::add_files_in_tree,
-                job,
-                &site_ids,
-                config,
-                date,
-                true,
-                true,
-                false,
-                true,
-            ),
-        }
+        let job_output = JobOutputTree::new(job, config);
+        self.get_files(&job_output, site_id, Some(date))
     }
 
-    fn get_files<F>(
-        getter_fxn: F,
-        job: &Job,
-        site_ids: &[&str],
-        config: &crate::config::Config,
-        date: NaiveDate,
-        mod_files: bool,
-        vmr_files: bool,
-        map_files: bool,
-        map_nc_files: bool,
+    fn get_files<O>(
+        &self,
+        output_tree: &O,
+        site_id: &str,
+        date: Option<NaiveDate>,
     ) -> anyhow::Result<Vec<(PathBuf, PathBuf)>>
     where
-        F: Fn(&mut Vec<(PathBuf, PathBuf)>, glob::Paths) -> anyhow::Result<()>,
+        O: GinputOutputTree,
     {
-        let mut files = vec![];
-        // All the files *should* have YYYYMMDDHHZ in their names, so globbing for {date}??Z should get only files for the
-        // desired date.
-        let date = date.format("%Y%m%d");
+        let mut tarball_file_map = vec![];
+        let these_files = output_tree.files_for_site(site_id, date)?;
 
-        for &sid in site_ids {
-            if mod_files {
-                let mod_dirs = job.mod_output_dir(sid, config)?;
-                for mod_dir in mod_dirs {
-                    if !mod_dir.exists() {
-                        anyhow::bail!(
-                            ".mod output directory ({}) does not exist for site {sid} in job #{}",
-                            mod_dir.display(),
-                            job.job_id
-                        );
-                    }
-                    let mod_glob =
-                        glob::glob(&mod_dir.join(format!("*{date}??Z*.mod")).to_string_lossy())
-                            .context(
-                            "Error occurred while trying to make the glob pattern for .mod files",
-                        )?;
-
-                    getter_fxn(&mut files, mod_glob).context(
-                        "Error occurred while trying to add .mod files from glob pattern",
-                    )?;
-                }
+        match self {
+            StdOutputStructure::FlatModVmr
+            | StdOutputStructure::FlatAll
+            | StdOutputStructure::FlatAllMapNc => {
+                self.add_files_flat(&mut tarball_file_map, these_files)?;
             }
-
-            if vmr_files {
-                let vmr_dirs = job.vmr_output_dir(sid, config)?;
-                for vmr_dir in vmr_dirs {
-                    if !vmr_dir.exists() {
-                        anyhow::bail!(
-                            ".vmr output directory ({}) does not exist for site {sid} in job #{}",
-                            vmr_dir.display(),
-                            job.job_id
-                        );
-                    }
-                    let vmr_glob =
-                        glob::glob(&vmr_dir.join(format!("*{date}??Z*.vmr")).to_string_lossy())
-                            .context(
-                            "Error occurred while trying to make the glob pattern for .vmr files",
-                        )?;
-
-                    getter_fxn(&mut files, vmr_glob).context(
-                        "Error occurred while trying to add .vmr files from glob pattern",
-                    )?;
-                }
-            }
-
-            if map_files {
-                let map_dirs = job.map_output_dir(sid, config)?;
-                for map_dir in map_dirs {
-                    if !map_dir.exists() {
-                        anyhow::bail!(
-                            ".map output directory ({}) does not exist for site {sid} in job #{}",
-                            map_dir.display(),
-                            job.job_id
-                        );
-                    }
-                    let map_glob =
-                        glob::glob(&map_dir.join(format!("*{date}??Z*.map")).to_string_lossy())
-                            .context(
-                            "Error occurred while trying to make the glob pattern for .map files",
-                        )?;
-
-                    getter_fxn(&mut files, map_glob).context(
-                        "Error occurred while trying to add .map files from glob pattern",
-                    )?;
-                }
-            }
-
-            if map_nc_files {
-                let map_dirs = job.map_output_dir(sid, config)?;
-                for map_dir in map_dirs {
-                    if !map_dir.exists() {
-                        anyhow::bail!(
-                            ".map output directory ({}) does not exist for site {sid} in job #{}",
-                            map_dir.display(),
-                            job.job_id
-                        );
-                    }
-                    let map_glob = glob::glob(
-                        &map_dir
-                            .join(format!("*{date}??Z*.map.nc"))
-                            .to_string_lossy(),
-                    )
-                    .context(
-                        "Error occurred while trying to make the glob pattern for .mod files",
-                    )?;
-
-                    getter_fxn(&mut files, map_glob).context(
-                        "Error occurred while trying to add .map.nc files from glob pattern",
-                    )?;
-                }
+            StdOutputStructure::TreeModVmr
+            | StdOutputStructure::TreeAll
+            | StdOutputStructure::TreeAllMapNc => {
+                self.add_files_in_tree(&mut tarball_file_map, site_id, output_tree, these_files)?
             }
         }
-        Ok(files)
+        Ok(tarball_file_map)
     }
 
-    fn add_files_in_tree(
-        files: &mut Vec<(PathBuf, PathBuf)>,
-        glob_entries: glob::Paths,
+    fn add_files_in_tree<O: GinputOutputTree>(
+        &self,
+        tarball_file_map: &mut Vec<(PathBuf, PathBuf)>,
+        site_id: &str,
+        output_tree: &O,
+        files: Vec<FileSet>,
     ) -> anyhow::Result<()> {
-        for entry in glob_entries {
-            let src_path = entry?.canonicalize()?;
-            let components = src_path.components().collect_vec();
-            // We're assuming a directory structure like `jobN/fpit/site_id/vertical/*.mod`, hence taking the last five
-            // components will get us what we want
-            let n = components.len();
-            if n < 5 {
-                anyhow::bail!(
-                    "Fewer than expected number of path components (expected at least 5, got {})",
-                    n
-                );
+        let archive_root = PathBuf::from(format!("job{:09}", output_tree.job_id()));
+        let included_kinds = self.included_files();
+        for set in files {
+            let met_subdir = output_tree.met_subdir_for_file_set(&set)?;
+
+            for (file_kind, f) in set.into_iter() {
+                if included_kinds.contains(&file_kind) {
+                    let src_path = f.canonicalize()?;
+                    let file_name = f.file_name().ok_or_else(|| {
+                        anyhow::anyhow!(
+                            "could not get file name of {} for inclusion in tarball",
+                            f.display()
+                        )
+                    })?;
+                    // We want a directory structure like `jobN/fpit/site_id/vertical/*.mod`.
+                    // This is what ginput v1 created (well, the jobN is from the automation, but
+                    // the rest is from ginput v1), so producing it here separates what the
+                    // users get from how ginput produces things, which I would like to clean
+                    // up in the future.
+                    let dest_path = archive_root
+                        .join(&met_subdir)
+                        .join(site_id)
+                        .join(file_kind.tree_subdir())
+                        .join(file_name);
+                    tarball_file_map.push((src_path, dest_path));
+                }
             }
-
-            let dest_path = components[n - 5..]
-                .into_iter()
-                .fold(PathBuf::new(), |full_path, comp| full_path.join(comp));
-
-            files.push((src_path, dest_path));
         }
         Ok(())
     }
 
     fn add_files_flat(
-        files: &mut Vec<(PathBuf, PathBuf)>,
-        glob_entries: glob::Paths,
+        &self,
+        tarball_file_map: &mut Vec<(PathBuf, PathBuf)>,
+        file_sets: Vec<FileSet>,
     ) -> anyhow::Result<()> {
-        for entry in glob_entries {
-            let src_path = entry?;
-            let basename = src_path.file_name().map(PathBuf::from).ok_or_else(|| {
-                anyhow::anyhow!("Could not get file name of {}", src_path.display())
-            })?;
+        let included_kinds = self.included_files();
+        for set in file_sets {
+            for (file_kind, src_path) in set.into_iter() {
+                if included_kinds.contains(&file_kind) {
+                    let src_path = src_path.canonicalize()?;
+                    let basename = src_path.file_name().map(PathBuf::from).ok_or_else(|| {
+                        anyhow::anyhow!("Could not get file name of {}", src_path.display())
+                    })?;
 
-            files.push((src_path, basename));
+                    tarball_file_map.push((src_path, basename));
+                }
+            }
         }
         Ok(())
     }
@@ -2039,7 +1883,9 @@ mod tests {
                 .map(|(subdir, name)| {
                     let src = site_dir.join(subdir).join(name);
                     let dest = if is_tree {
-                        PathBuf::from("job000000123/fpit/xx").join(subdir).join(name)
+                        PathBuf::from("job000000123/fpit/xx")
+                            .join(subdir)
+                            .join(name)
                     } else {
                         PathBuf::from(name)
                     };
@@ -2049,7 +1895,7 @@ mod tests {
             expected.sort();
 
             let mut actual = layout
-                .get_files_for_tarball(&job, Some("xx"), &config, date)
+                .get_job_files_for_tarball_by_date(&job, "xx", &config, date)
                 .unwrap();
             actual.sort();
 

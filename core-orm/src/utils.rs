@@ -5,8 +5,11 @@ use std::{
     str::FromStr,
 };
 
-use chrono::{Duration, NaiveDate};
+use anyhow::Context;
+use chrono::{Duration, NaiveDate, NaiveDateTime};
 use itertools::Itertools;
+
+use crate::jobs::ginput_output::ExtractedTarball;
 
 /// Return `true` if two (possibly open ended) date ranges overlap
 ///
@@ -410,6 +413,17 @@ pub fn check_start_end_date(
     };
 }
 
+pub fn parse_filename_datetime(datetime_str: &str) -> anyhow::Result<NaiveDateTime> {
+    let mut parsed = chrono::format::Parsed::new();
+    let items = chrono::format::StrftimeItems::new("%Y%m%d%HZ");
+    chrono::format::parse(&mut parsed, datetime_str, items)
+        .with_context(|| format!("invalid format for ginput file datetime '{datetime_str}', did not match expected format of YYYYMMDDHHZ"))?;
+    parsed.set_minute(0)?;
+    // seconds default to 0, but minute is required.
+    parsed.to_naive_datetime_with_offset(0)
+        .with_context(|| format!("invalid format for ginput file datetime '{datetime_str}', could not convert to final datetime"))
+}
+
 pub fn format_lat_str(lat: f32, prec: u8) -> String {
     let ns = if lat >= 0.0 { "N" } else { "S" };
     let lat = lat.abs();
@@ -701,6 +715,71 @@ pub fn glob_list(pattern: &str) -> anyhow::Result<Vec<PathBuf>> {
     let it = glob::glob(pattern)?;
     let x: Vec<PathBuf> = it.try_collect()?;
     Ok(x)
+}
+
+/// Writes a gzipped tarball at `tarball` and adds the files specified by `file_for_tarball`.
+///
+/// `files_for_tarball` must be an interator that produces 2-tuples of types that can be
+/// taken as [`Path`] references. In each tuple, the first element will be the path to the
+/// file on disk to add and the second must be the path the file will have inside the tarball.
+pub fn write_tgz<I, S, D>(tarball: &Path, files_for_tarball: I) -> anyhow::Result<()>
+where
+    I: IntoIterator<Item = (S, D)>,
+    S: AsRef<Path>,
+    D: AsRef<Path>,
+{
+    // Clever combination of tar archive builder and gzip compressor taken from
+    // https://stackoverflow.com/a/46521163
+    let tgz_file = std::fs::File::create(&tarball)
+        .context("Error occurred trying to create the initial .tgz file")?;
+    let encoder = flate2::write::GzEncoder::new(tgz_file, flate2::Compression::default());
+    let mut archive = tar::Builder::new(encoder);
+
+    for (src, dest) in files_for_tarball {
+        archive.append_path_with_name(src.as_ref(), dest.as_ref())?;
+    }
+
+    let encoder = archive
+        .into_inner()
+        .context("Error occurred while trying to finalize tar archive")?;
+
+    // Unsure if this is needed, but doesn't seem to hurt
+    encoder
+        .finish()
+        .context("Error occurred while trying to finalize the gzip compression")?;
+
+    Ok(())
+}
+
+pub(crate) fn unpack_tarball(tarball: &Path, working_dir: &Path) -> anyhow::Result<()> {
+    let file = std::fs::File::open(tarball)
+        .with_context(|| format!("error opening tarball {}", tarball.display()))?;
+    let decoder = flate2::read::GzDecoder::new(file);
+    let mut archive = tar::Archive::new(decoder);
+    archive.unpack(&working_dir).with_context(|| {
+        format!(
+            "unpacking tarball {} into {} failed",
+            tarball.display(),
+            working_dir.display()
+        )
+    })?;
+
+    Ok(())
+}
+
+pub fn list_files_recursive(dir: &Path, files: &mut Vec<PathBuf>) -> anyhow::Result<()> {
+    let entries = std::fs::read_dir(dir)
+        .with_context(|| format!("error reading directory {}", dir.display()))?;
+    for entry in entries {
+        let entry = entry.with_context(|| format!("error reading entry in {}", dir.display()))?;
+        let file_type = entry.file_type()?;
+        if file_type.is_dir() {
+            list_files_recursive(&entry.path(), files)?;
+        } else if file_type.is_file() {
+            files.push(entry.path());
+        }
+    }
+    Ok(())
 }
 
 #[cfg(test)]

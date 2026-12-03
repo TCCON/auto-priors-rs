@@ -151,6 +151,12 @@ pub fn test_data_orm() -> PathBuf {
     Path::new(env!("CARGO_MANIFEST_DIR")).join("src/test_inputs/")
 }
 
+pub fn test_data_orm_tarball_path(name: &str) -> PathBuf {
+    crate::test_utils::test_data_orm()
+        .join("tarballs")
+        .join(name)
+}
+
 pub fn make_dummy_config(scratch_root: PathBuf) -> anyhow::Result<crate::config::Config> {
     let s = include_str!("test_inputs/test_config.toml");
     let mut cfg: crate::config::Config = toml::from_str(s)?;

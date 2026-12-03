@@ -590,7 +590,7 @@ pub async fn tar_special_jobs(
                 continue;
             };
 
-            site_info.output_structure.make_std_site_tarball(
+            site_info.output_structure.make_std_site_tarball_for_job(
                 tar_root_dir,
                 site_id,
                 &job,

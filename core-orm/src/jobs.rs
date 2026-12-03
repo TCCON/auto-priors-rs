@@ -21,6 +21,7 @@ use sqlx::{self, Acquire, FromRow, Type};
 use tabled::Tabled;
 use tokio::task::JoinHandle;
 
+pub mod ginput_output;
 mod requests;
 
 pub use requests::RequestSite;
@@ -865,6 +866,22 @@ impl Job {
                 all_subdirs.insert(subdir);
             }
             Ok(Vec::from_iter(all_subdirs.into_iter()))
+        }
+    }
+
+    pub(crate) fn get_output_subdir_for_date<'cfg>(
+        &self,
+        config: &'cfg Config,
+        date: NaiveDate,
+    ) -> anyhow::Result<&'cfg str> {
+        if let JobProcKey::Specified(proc_cfg_key) = &self.processing_key {
+            let subdir = config.get_proc_cfg_ginput_output_subdirs(proc_cfg_key)
+                .with_context(|| anyhow!("Error occurred while getting subdirectory for processing config '{proc_cfg_key}' requested for job {}", self.job_id))?;
+            Ok(subdir)
+        } else {
+            let proc_cfg_key = &config.get_defaults_for_date(date)?.processing_configuration;
+            let subdir = config.get_proc_cfg_ginput_output_subdirs(proc_cfg_key)?;
+            Ok(subdir)
         }
     }
 

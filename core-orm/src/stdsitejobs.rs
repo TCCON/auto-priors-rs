@@ -806,7 +806,7 @@ impl StdSiteJob {
                 )
             })?;
 
-            let output_tarballs = row.output_structure.make_std_site_tarball(
+            let output_tarballs = row.output_structure.make_std_site_tarball_for_job(
                 &tar_root_dir,
                 &row.site_id,
                 &job,
@@ -1382,20 +1382,9 @@ impl StdSiteJob {
     }
 }
 
-/// Given a path to a standard site tarball, extract the site ID and date.
-///
-/// Will error if:
-/// - The filename does not follow the pattern "XX_ggg_inputs_YYYYMMDD.tgz"
-/// - Could not get a filename from the given path.
-pub fn info_from_std_tarball_name<'cfg>(
-    config: &'cfg crate::config::Config,
+pub fn site_id_and_date_from_std_tarball_name(
     tarball: &Path,
-) -> anyhow::Result<(String, &'cfg ProcCfgKey, NaiveDate)> {
-    // First we need to find which processing configuration this is for.
-    // We have to assume it's under the correct path for now; in the future,
-    // we might add an override.
-    let proc_key = proc_cfg_from_tarball_path(config, tarball)?;
-
+) -> anyhow::Result<(String, NaiveDate)> {
     let filename = tarball
         .file_stem()
         .ok_or_else(|| {
@@ -1431,6 +1420,23 @@ pub fn info_from_std_tarball_name<'cfg>(
     let date = NaiveDate::parse_from_str(datestr, "%Y%m%d")
         .with_context(|| format!("Date string ({datestr}) in {filename} could not be parsed."))?;
 
+    Ok((site_id, date))
+}
+
+/// Given a path to a standard site tarball, extract the site ID and date.
+///
+/// Will error if:
+/// - The filename does not follow the pattern "XX_ggg_inputs_YYYYMMDD.tgz"
+/// - Could not get a filename from the given path.
+pub fn info_from_std_tarball_name<'cfg>(
+    config: &'cfg crate::config::Config,
+    tarball: &Path,
+) -> anyhow::Result<(String, &'cfg ProcCfgKey, NaiveDate)> {
+    // First we need to find which processing configuration this is for.
+    // We have to assume it's under the correct path for now; in the future,
+    // we might add an override.
+    let proc_key = proc_cfg_from_tarball_path(config, tarball)?;
+    let (site_id, date) = site_id_and_date_from_std_tarball_name(tarball)?;
     Ok((site_id, proc_key, date))
 }
 
