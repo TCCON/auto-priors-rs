@@ -22,6 +22,9 @@ use tabled::Tabled;
 use tokio::task::JoinHandle;
 
 pub(crate) mod call_ginput_add_map;
+pub mod call_ginput_regen_lut;
+pub mod call_ginput_run;
+pub mod call_ginput_update_o2;
 pub mod ginput_output;
 mod requests;
 
@@ -35,11 +38,11 @@ const DEFAULT_MIN_SUB_DATE: NaiveDate = NaiveDate::from_ymd_opt(1970, 1, 1).unwr
 const DEFAULT_MAX_SUB_DATE: NaiveDate = NaiveDate::from_ymd_opt(2100, 1, 1).unwrap();
 
 use crate::{
-    config::{Config, EmailConfig, GinputCfgKey, ProcCfgKey},
-    downloading::ReqwestDownloader,
+    config::{Config, EmailConfig, ProcCfgKey},
     error::{JobAddError, JobError, JobPriorityError, JobResult},
     jobs::call_ginput_add_map::GinputAddMapsArgs,
-    siteinfo, utils, MySqlConn, PoolWrapper,
+    jobs::call_ginput_run::GinputAutomationArgs,
+    siteinfo, utils, MySqlConn,
 };
 
 // TODO: change times from Naive to Local (needs changing SQL to timestamp?)
@@ -773,6 +776,7 @@ impl Job {
         )
     }
 
+    /// Return the directory in which the job runs (not the final output directory).
     pub fn run_dir(&self, basename_only: bool) -> PathBuf {
         let job_subdir = format!("job{:09}", self.job_id);
         if basename_only {
@@ -782,11 +786,15 @@ impl Job {
         base_run_dir
     }
 
+    /// Return the list of run time directories where the .mod files for a given site are produced.
+    /// There may be more than one if a job spans multiple met types.
     pub fn mod_run_dir(&self, site_id: &str, config: &Config) -> anyhow::Result<Vec<PathBuf>> {
         self.run_or_output_subdir(site_id, config, true, "vertical")
             .with_context(|| format!("Error occurred while trying to infer .mod run storage sub-directory for job #{}", self.job_id))
     }
 
+    /// Return the final output directories for this job's .mod files.
+    /// There may be more than one if a job spans multiple met types.
     pub fn mod_output_dir(&self, site_id: &str, config: &Config) -> anyhow::Result<Vec<PathBuf>> {
         self.run_or_output_subdir(site_id, config, false, "vertical")
             .with_context(|| {
@@ -797,11 +805,15 @@ impl Job {
             })
     }
 
+    /// Return the list of run time directories where the .vmr files for a given site are produced.
+    /// There may be more than one if a job spans multiple met types.
     pub fn vmr_run_dir(&self, site_id: &str, config: &Config) -> anyhow::Result<Vec<PathBuf>> {
         self.run_or_output_subdir(site_id, config, true, "vmrs-vertical")
         .with_context(|| format!("Error occurred while trying to infer .vmr run storage sub-directory for job #{}", self.job_id))
     }
 
+    /// Return the final output directories for this job's .vmr files.
+    /// There may be more than one if a job spans multiple met types.
     pub fn vmr_output_dir(&self, site_id: &str, config: &Config) -> anyhow::Result<Vec<PathBuf>> {
         self.run_or_output_subdir(site_id, config, false, "vmrs-vertical")
             .with_context(|| {
@@ -812,11 +824,15 @@ impl Job {
             })
     }
 
+    /// Return the list of run time directories where the .map and .map.nc files for a given site are produced.
+    /// There may be more than one if a job spans multiple met types.
     pub fn map_run_dir(&self, site_id: &str, config: &Config) -> anyhow::Result<Vec<PathBuf>> {
         self.run_or_output_subdir(site_id, config, true, "maps-vertical")
         .with_context(|| format!("Error occurred while trying to infer .map/.map.nc run storage sub-directory for job #{}", self.job_id))
     }
 
+    /// Return the final output directories for this job's .map and .map.nc files.
+    /// There may be more than one if a job spans multiple met types.
     pub fn map_output_dir(&self, site_id: &str, config: &Config) -> anyhow::Result<Vec<PathBuf>> {
         self.run_or_output_subdir(site_id, config, false, "maps-vertical")
         .with_context(|| format!("Error occurred while trying to infer .map/.map.nc output sub-directory for job #{}", self.job_id))
@@ -852,6 +868,11 @@ impl Job {
         Ok(output_dirs)
     }
 
+    /// Get the top level subdirectories (based on met type) ginput can create for this job.
+    ///
+    /// If the job had a specific processing key specified, there will be only one.
+    /// Otherwise, there may be more than one if the date range spans periods with
+    /// different defaults.
     fn get_possible_output_subdirs<'cfg>(
         &self,
         config: &'cfg Config,
@@ -871,6 +892,7 @@ impl Job {
         }
     }
 
+    /// Get the top level subdirectory (based on met type) ginput would create for a given date.
     pub(crate) fn get_output_subdir_for_date<'cfg>(
         &self,
         config: &'cfg Config,
@@ -887,6 +909,11 @@ impl Job {
         }
     }
 
+    /// Get a list of jobs from the database.
+    ///
+    /// If `pending_and_running_only = true`, then only jobs
+    /// in [`JobState::Pending`] or [`JobState::Running`] are
+    /// included. Otherwise, all jobs in the database are included.
     pub async fn get_jobs_list(
         conn: &mut MySqlConn,
         pending_and_running_only: bool,
@@ -911,6 +938,9 @@ impl Job {
         jobs
     }
 
+    /// Get the list of jobs in a queue with the given name.
+    ///
+    /// If `states` is `Some(...)`, then only jobs in those states will be returned.
     pub async fn get_jobs_in_queue(
         conn: &mut MySqlConn,
         queue: &str,
@@ -961,6 +991,7 @@ impl Job {
         return Ok(Job::try_from(result)?);
     }
 
+    /// Return the list of queue names that have pending jobs in them.
     pub async fn get_queues_with_pending_jobs(conn: &mut MySqlConn) -> anyhow::Result<Vec<String>> {
         let queues = sqlx::query!(
             "SELECT DISTINCT(queue) AS q FROM Jobs WHERE state = ?",
@@ -975,6 +1006,7 @@ impl Job {
         Ok(queues)
     }
 
+    /// Get a list of all jobs in the given state.
     pub async fn get_jobs_in_state(
         conn: &mut MySqlConn,
         state: JobState,
@@ -990,6 +1022,14 @@ impl Job {
         Ok(jobs?)
     }
 
+    /// Get a list of all jobs with the given user email associated with them.
+    ///
+    /// Optionally, these jobs may be limited to a date range. `submitted_after`
+    /// is inclusive, `submitted_before` is exclusive. If either is omitted,
+    /// that end of the range is left open.
+    ///
+    /// See also [`Job::get_active_jobs_for_user_submitted_between`] to get only
+    /// jobs that have not been cleaned up.
     pub async fn get_jobs_for_user(
         conn: &mut MySqlConn,
         user: &str,
@@ -1014,6 +1054,13 @@ impl Job {
         Ok(jobs?)
     }
 
+    /// Get a list of all jobs not cleaned with the given user email associated with them.
+    ///
+    /// Optionally, these jobs may be limited to a date range. `submitted_after`
+    /// is inclusive, `submitted_before` is exclusive. If either is omitted,
+    /// that end of the range is left open.
+    ///
+    /// See also [`Job::get_jobs_for_user`]
     pub async fn get_active_jobs_for_user_submitted_between(
         conn: &mut MySqlConn,
         user: &str,
@@ -1041,6 +1088,7 @@ impl Job {
         Ok(jobs?)
     }
 
+    /// Create a summary of the number of pending or running jobs for each submitter.
     pub async fn summarize_active_jobs_by_submitter(
         conn: &mut MySqlConn,
     ) -> anyhow::Result<JobSummary> {
@@ -1060,6 +1108,7 @@ impl Job {
         Ok(JobSummary(active_jobs))
     }
 
+    /// Create summaries of the number of succeeded and failed jobs in a given date range.
     pub async fn summarize_jobs_completed_between(
         conn: &mut MySqlConn,
         start_date: NaiveDate,
@@ -1206,6 +1255,7 @@ impl Job {
         Self::claim_next_job_in_queue_with_opts(conn, queue, fair_share, 1.0, 5).await
     }
 
+    /// Return a list of all unique, non-null emails in the database.
     pub async fn get_distinct_submitter_emails(conn: &mut MySqlConn) -> JobResult<Vec<String>> {
         let emails = sqlx::query!("SELECT DISTINCT(email) FROM Jobs WHERE email IS NOT NULL",)
             .fetch_all(conn)
@@ -1391,6 +1441,9 @@ impl Job {
                       site_id.len(), lat.len());
     }
 
+    /// Return lists of site IDs, latitudes, and longitudes of equal length with
+    /// any null lats & lons filled in with the correct default coordinates for
+    /// that site for the given date.
     pub async fn lats_lons_sids_filled_for_date(
         &self,
         conn: &mut MySqlConn,
@@ -1544,7 +1597,9 @@ impl Job {
         Ok(new_id as i32)
     }
 
+    /// Add a job from an input request file.
     ///
+    /// The inputs are the values parsed from the input file.
     pub async fn add_job_from_request(
         conn: &mut MySqlConn,
         config: &Config,
@@ -1835,6 +1890,7 @@ impl Job {
         Ok(())
     }
 
+    /// Set this job to the [`JobState::Errored`] state.
     pub async fn set_errored<E: Debug>(
         &mut self,
         conn: &mut MySqlConn,
@@ -1848,6 +1904,9 @@ impl Job {
         Ok(())
     }
 
+    /// Set the priority of a job with the given ID.
+    ///
+    /// See also [`Job::set_priority`]
     pub async fn set_priority_by_id(
         job_id: i32,
         conn: &mut MySqlConn,
@@ -1860,6 +1919,10 @@ impl Job {
         job.set_priority(conn, new_priority, allow_any_state).await
     }
 
+    /// Set the priority of this job instance.
+    ///
+    /// If `allow_any_state` is `false`, only pending jobs can have their
+    /// priority modified.
     pub async fn set_priority(
         &mut self,
         conn: &mut MySqlConn,
@@ -1892,6 +1955,7 @@ impl Job {
         Ok(())
     }
 
+    /// Set the deletion time of a job with the given database ID
     pub async fn set_delete_time_by_id(
         job_id: i32,
         conn: &mut MySqlConn,
@@ -1931,6 +1995,9 @@ impl Job {
         Ok(())
     }
 
+    /// Delete the output directory and/or run directory for this job.
+    ///
+    /// Useful when cleaning up an expired job.
     pub fn delete_output_and_run_dir(&self) -> anyhow::Result<()> {
         if let Some(output) = &self.output_file {
             debug!(
@@ -2016,9 +2083,25 @@ impl JobSummary {
     }
 }
 
+/// Trait for types that define a "fair share" system.
+///
+/// A fair share system describes how the priority of
+/// a users' jobs change based on how much work the
+/// user has submitted to the system.
 #[async_trait]
 pub trait FairShare {
+    /// This must return the next job from a queue with the given name to execute.
+    ///
+    /// If there are no jobs waiting, it returns `None`.
     async fn next_job_in_queue(&self, conn: &mut MySqlConn, queue: &str) -> JobResult<Option<Job>>;
+
+    /// Order the given jobs from the given queue so that the next job to run is first.
+    ///
+    /// `jobs` must be a list of jobs that came from `queue`.
+    ///
+    /// The return value includes a hashmap of extra information about the fair share
+    /// calculation. For example, each entry in the map can become a column in a table
+    /// of jobs to help understand why the jobs are in the order they are.
     async fn order_jobs_for_display(
         &self,
         conn: &mut MySqlConn,
@@ -2027,6 +2110,9 @@ pub trait FairShare {
     ) -> JobResult<Vec<(Job, HashMap<&'static str, String>)>>;
 }
 
+/// The simplest fair share system that prioritizes jobs by their static priority then submission time.
+///
+/// Users receive no penalty for usage; all jobs of the same priority are run in the order they are received.
 #[derive(Debug, Clone, Deserialize, Serialize)]
 pub struct PrioritySubmitFS {}
 
@@ -2059,6 +2145,13 @@ impl FairShare for PrioritySubmitFS {
     }
 }
 
+/// A fair share system that reduces user priority based on the number of jobs
+/// run in a given time period.
+///
+/// The name comes from how each job run in the last `time_period_days` days
+/// reduces the user's final priority by 1. Thus, if many users submit jobs
+/// at the same time, each user will have one job run, then move to the back
+/// of the queue.
 #[derive(Debug, Clone, Deserialize, Serialize)]
 pub struct PsuedoRoundRobinFS {
     time_period_days: u32,
@@ -2208,14 +2301,23 @@ pub async fn cleanup_cancelled_ginput_job(conn: &mut MySqlConn, job: &mut Job) -
     Ok(())
 }
 
+/// Defines an interface to ginput
 #[async_trait]
 trait InnerGinputRunner: Display + Send + Sync {
+    /// Run ginput to generate priors for s single date.
+    /// If `simulation_delay` is given, `ginput` should
+    /// be called to generate dummy files with the right
+    /// name after the specified number of seconds.
     async fn run_gen_priors_for_date(
         &self,
         ginput_args: GinputAutomationArgs,
         simulation_delay: Option<u32>,
     ) -> JobResult<()>;
+
+    /// Run ginput to regenerate its lookup tables.
     async fn run_lut_regen(&self) -> JobResult<()>;
+
+    /// Run ginput to add `.map` and/or `.map.nc` files for a given set of `.mod` and `.vmr` files.
     async fn run_add_maps(
         &self,
         ginput_args: &GinputAddMapsArgs,
@@ -2223,7 +2325,10 @@ trait InnerGinputRunner: Display + Send + Sync {
     ) -> JobResult<()>;
 }
 
+/// Run `ginput` through its CLI, either the `run_ginput.py` script or
+/// the `ginput_cli` entry point.
 pub struct ShellGinputRunner {
+    /// Path to the `run_ginput.py` script or `ginput_cli` entry point.
     run_ginput_path: PathBuf,
 }
 
@@ -2297,7 +2402,7 @@ impl InnerGinputRunner for ShellGinputRunner {
         working_path: &Path,
     ) -> JobResult<()> {
         log::debug!("Running an add-map job in {}", working_path.display());
-        let (args_file, stdout_path, stderr_path) = add_map_arg_log_files(working_path);
+        let (args_file, stdout_path, stderr_path) = map_arg_log_files(working_path);
         let stdout_file =
             std::fs::File::create(stdout_path).map_err(|e| JobError::RunDirectoryError(e))?;
         let log_stdout = Stdio::from(stdout_file);
@@ -2401,11 +2506,13 @@ impl InnerGinputRunner for ShellGinputRunner {
     }
 }
 
+/// Give the path for the ginput run arguments JSON file for the given date.
 pub fn run_arg_file(save_path: &Path, start_date: NaiveDate) -> PathBuf {
     save_path.join(format!("ginput_run_args_{}.json", start_date))
 }
 
-pub fn add_map_arg_log_files(working_path: &Path) -> (PathBuf, PathBuf, PathBuf) {
+/// Give the paths for the add-map run argument, stdout log, and stderr log files.
+fn map_arg_log_files(working_path: &Path) -> (PathBuf, PathBuf, PathBuf) {
     let now = chrono::Local::now();
     let fmt = now.format("%Y%m%dT%H%M%S");
     let arg_name = format!("ginput_add_maps_args_{}.json", fmt);
@@ -2417,227 +2524,9 @@ pub fn add_map_arg_log_files(working_path: &Path) -> (PathBuf, PathBuf, PathBuf)
     (arg_file, stdout_file, stderr_file)
 }
 
-#[derive(Debug, Serialize)]
-pub struct GinputAutomationArgs {
-    job_id: i32,
-    ginput_met_key: String,
-
-    start_date: NaiveDate,
-    end_date: Option<NaiveDate>,
-    met_path: PathBuf,
-    chem_path: PathBuf,
-    save_path: PathBuf,
-    site_ids: Vec<String>,
-    site_lons: Vec<f32>,
-    site_lats: Vec<f32>,
-    site_alts: Vec<f32>,
-
-    base_vmr_file: Option<PathBuf>,
-    zgrid_file: Option<PathBuf>,
-    o2_dmf_file: PathBuf,
-
-    map_file_format: String,
-
-    n_threads: u32,
-}
-
 pub type GinputHandle = JoinHandle<anyhow::Result<()>>;
 
-pub fn start_priors_gen_job(pool: PoolWrapper, job: Job, config: Config) -> GinputHandle {
-    tokio::spawn(async move { run_priors_gen_job(pool, job, config).await })
-}
-
-async fn run_priors_gen_job(pool: PoolWrapper, mut job: Job, config: Config) -> anyhow::Result<()> {
-    // This function must take an SQL pool rather than a connection because holding the
-    // connection opening while long jobs run seems to cause a "connection reset by peer"
-    // issue.
-    info!(
-        "Beginning job {} for dates {} to {}",
-        job.job_id, job.start_date, job.end_date
-    );
-    let date_iter = crate::utils::DateIterator::new(vec![(job.start_date, job.end_date)]);
-
-    for date in date_iter {
-        // Use this connection just to get the arguments, running the priors for many
-        // dates takes long enough for the connection to reset.
-        let res = {
-            let mut conn = pool.get_connection().await?;
-            setup_ginput_args_for_date(&mut conn, date, &job, &config, true).await
-        };
-        let res = res.with_context(|| {
-            format!(
-                "Error occurred setting up arguments to run date {date} in job {}",
-                job.job_id
-            )
-        });
-        let ginput_args = res?;
-        let runner =
-            get_runner_for_date(Some(date), &job.processing_key, &config).with_context(|| {
-                format!(
-                    "Error occurred setting up inner runner for date {date} in job {}",
-                    job.job_id
-                )
-            })?;
-        info!("Running {date} for job {} using {runner}", job.job_id);
-        runner
-            .run_gen_priors_for_date(ginput_args, config.get_sim_delay())
-            .await
-            .with_context(|| {
-                format!(
-                    "Error occurred while running ginput for date {date} in job {}",
-                    job.job_id
-                )
-            })?;
-    }
-
-    // Now we should be okay to get a connection from the pool for the rest of the function
-    // since the rest of the function should be quick enough.
-    let mut conn = pool.get_connection().await?;
-    let (make_tarball, output_path) = match job.save_tarball {
-        TarChoice::No => {
-            let root_save_dir = &job.root_save_dir;
-            let dir_basename = job.run_dir(true);
-            (false, root_save_dir.join(dir_basename))
-        }
-        TarChoice::Yes => (true, make_std_tar_file_name(&mut conn, &job).await?),
-        TarChoice::Egi => (true, make_egi_tar_file_name(&mut conn, &job).await?),
-    };
-
-    if !make_tarball {
-        // NB: the run directory MUST be on the same file system for this to work, which is why run_dir()
-        // is defined as a subdirectory of root_save_dir
-        std::fs::rename(job.run_dir(false), &output_path).with_context(|| {
-            format!(
-                "Failed to move run directory for job {} to its download location",
-                job.job_id
-            )
-        })?;
-    } else {
-        let job_dir = job.run_dir(false);
-        if !job_dir.exists() {
-            std::fs::create_dir_all(&job_dir)?;
-        }
-        let job_dir_name = job.run_dir(true);
-
-        // Clever combination of tar archive builder and gzip compressor taken from
-        // https://stackoverflow.com/a/46521163
-        let tgz_file = std::fs::File::create(&output_path).with_context(|| {
-            format!(
-                "Error occurred trying to create the initial .tgz file for job {}",
-                job.job_id
-            )
-        })?;
-        let encoder = flate2::write::GzEncoder::new(tgz_file, flate2::Compression::default());
-        let mut archive = tar::Builder::new(encoder);
-
-        // ginput will output the .mod/.vmr/.map files into subdirectories, the only files directly in the
-        // top directory will be the output logs and the args JSON. By appending only top level subdirectories,
-        // we ensure that even if the met name in the top subdirectory changes, we get all the output files.
-        for entry in std::fs::read_dir(&job_dir).with_context(|| {
-            format!(
-                "Error occurred while selecting output files for tarball in job {}",
-                job.job_id
-            )
-        })? {
-            let entry = entry.with_context(|| {
-                format!(
-                    "Error getting directory entry while making tarball for job {}",
-                    job.job_id
-                )
-            })?;
-            let src_path = entry.path();
-            if src_path.is_dir() {
-                let dest_path = src_path.file_name().with_context(|| {
-                    format!(
-                        "Error getting source directory file name from {} for job {}",
-                        src_path.display(),
-                        job.job_id
-                    )
-                })?;
-                let dest_path = job_dir_name.join(dest_path);
-                archive
-                    .append_dir_all(dest_path, &src_path)
-                    .with_context(|| {
-                        format!(
-                            "Error adding directory {} to tarball for job {}",
-                            src_path.display(),
-                            job.job_id
-                        )
-                    })?;
-            }
-        }
-
-        let encoder = archive.into_inner().with_context(|| {
-            format!(
-                "Error occurred while trying to finalize tar archive for job {}",
-                job.job_id
-            )
-        })?;
-
-        // Unsure if this is needed, but doesn't seem to hurt
-        encoder.finish().with_context(|| {
-            format!(
-                "Error occurred while trying to finalize the gzip compression for job {}",
-                job.job_id
-            )
-        })?;
-
-        std::fs::remove_dir_all(&job_dir).unwrap_or_else(|_| {
-            warn!(
-                "Failed to remove output directory for job {} after creating the tarball",
-                job.job_id
-            )
-        });
-    }
-
-    job.set_completed(&mut conn, &output_path, None).await?;
-    send_job_completion_email(&job, &config)?;
-    Ok(())
-}
-
-pub fn start_lut_regen_job(ginput_key: GinputCfgKey, config: Config) -> GinputHandle {
-    tokio::spawn(async move { run_lut_regen_job(ginput_key, config).await })
-}
-
-async fn run_lut_regen_job(ginput_key: GinputCfgKey, config: Config) -> anyhow::Result<()> {
-    let ginput = config.execution.ginput.get(&ginput_key)
-        .ok_or_else(|| anyhow::anyhow!("Ginput key '{ginput_key}', passed to regenerate LUTs, is not defined in the configuration"))?;
-    let runner = get_runner_for_ginput(ginput);
-    runner.run_lut_regen().await?;
-    Ok(())
-}
-
-pub fn start_o2_update_job(config: Config) -> GinputHandle {
-    tokio::spawn(async move { run_o2_update_job(config).await })
-}
-
-async fn run_o2_update_job(config: Config) -> anyhow::Result<()> {
-    let url = url::Url::parse(&config.data.o2_file_source_url).with_context(|| {
-        anyhow::anyhow!(
-            "Could not parse configured O2 file URL ({})",
-            config.data.o2_file_source_url
-        )
-    })?;
-    let host = url.host_str().ok_or_else(|| {
-        anyhow!(
-            "Could not find host in configured O2 file URL ({})",
-            config.data.o2_file_source_url
-        )
-    })?;
-    let downloader = ReqwestDownloader::new_netrc(host)?;
-    downloader
-        .download_one_file_to(&config.data.o2_file_source_url, &config.data.o2_file_path)
-        .await
-        .with_context(|| {
-            anyhow!(
-                "Error occurrec while downloading O2 file from {} to {}",
-                config.data.o2_file_source_url,
-                config.data.o2_file_path.display()
-            )
-        })?;
-    Ok(())
-}
-
+/// Get the correct `ginput` runner for the given date and processing key.
 fn get_runner_for_date(
     date: Option<NaiveDate>,
     processing_key: &JobProcKey,
@@ -2666,6 +2555,7 @@ fn get_runner_for_date(
     Ok(get_runner_for_ginput(ginput))
 }
 
+/// Create the correct `ginput` runner from the given configuration.
 fn get_runner_for_ginput(ginput: &crate::config::GinputConfig) -> Box<dyn InnerGinputRunner> {
     match ginput {
         crate::config::GinputConfig::Script { entry_point_path } => Box::new(ShellGinputRunner {
@@ -2674,70 +2564,7 @@ fn get_runner_for_ginput(ginput: &crate::config::GinputConfig) -> Box<dyn InnerG
     }
 }
 
-pub async fn setup_ginput_args_for_date(
-    conn: &mut MySqlConn,
-    date: NaiveDate,
-    job: &Job,
-    config: &Config,
-    create_run_directory: bool,
-) -> anyhow::Result<GinputAutomationArgs> {
-    debug!("Job {}: Getting met key for job", job.job_id);
-    let proc_cfg_key = if let JobProcKey::Specified(k) = &job.processing_key {
-        k
-    } else {
-        let defaults = config
-            .get_defaults_for_date(date)
-            .map_err(|e| JobError::ConfigurationError(e.into()))?;
-        &defaults.processing_configuration
-    };
-
-    debug!(
-        "Job {}: Getting met and chem paths for met key '{proc_cfg_key}'",
-        job.job_id
-    );
-    let (met_path, chem_path, ginput_met_key) = config
-        .get_ginput_met_args(&proc_cfg_key)
-        .map_err(|e| JobError::ConfigurationError(e))?;
-
-    debug!("Job {}: Standardize site IDs, lats, and lons", job.job_id);
-    let (site_ids, lats, lons) = job
-        .lats_lons_sids_filled_for_date(conn, date)
-        .await
-        .map_err(|e| JobError::InvalidSiteLocation(e))?;
-
-    let run_dir = job.run_dir(false);
-    if create_run_directory {
-        debug!("Job {}: setting up run directory", job.job_id);
-        if !run_dir.exists() {
-            std::fs::create_dir_all(&run_dir)?;
-        }
-    }
-
-    let nlocs = lons.len();
-
-    debug!("Job {}: creating automation arguments", job.job_id);
-    let ginput_args = GinputAutomationArgs {
-        job_id: job.job_id,
-        ginput_met_key,
-        start_date: date,
-        end_date: None,
-        met_path: met_path,
-        chem_path: chem_path,
-        save_path: run_dir,
-        site_ids: site_ids,
-        site_lats: lats,
-        site_lons: lons,
-        site_alts: vec![0.0; nlocs],
-        base_vmr_file: config.data.base_vmr_file.to_owned(),
-        zgrid_file: config.data.zgrid_file.to_owned(),
-        o2_dmf_file: config.data.o2_file_path.to_owned(),
-        map_file_format: job.map_fmt.to_string(),
-        n_threads: config.execution.max_numpy_threads,
-    };
-
-    Ok(ginput_args)
-}
-
+/// Get the path at which a job's .tgz file will be saved.
 async fn make_std_tar_file_name(conn: &mut MySqlConn, job: &Job) -> JobResult<PathBuf> {
     let (site_ids, site_lats, site_lons) = job
         .lats_lons_sids_filled_for_date(conn, job.start_date)
@@ -2770,6 +2597,7 @@ async fn make_std_tar_file_name(conn: &mut MySqlConn, job: &Job) -> JobResult<Pa
     Ok(job.root_save_dir.join(filename))
 }
 
+/// Get the path at which the job's .tgz file will be saved, with a predictable name for EGI to find it.
 async fn make_egi_tar_file_name(conn: &mut MySqlConn, job: &Job) -> JobResult<PathBuf> {
     let (site_ids, site_lats, site_lons) = job
         .lats_lons_sids_filled_for_date(conn, job.start_date)
@@ -2789,6 +2617,7 @@ async fn make_egi_tar_file_name(conn: &mut MySqlConn, job: &Job) -> JobResult<Pa
     Ok(job.root_save_dir.join(filename))
 }
 
+/// Send an email to the user telling them their job is complete.
 fn send_job_completion_email(job: &Job, config: &Config) -> anyhow::Result<()> {
     let email = if let Some(e) = &job.email {
         e
@@ -2826,6 +2655,7 @@ fn send_job_completion_email(job: &Job, config: &Config) -> anyhow::Result<()> {
         .with_context(|| format!("Failed to send email about job {} to {}", job.job_id, email))
 }
 
+/// Send an email to the user telling them their job failed.
 fn send_job_error_email<E: Debug>(
     job: &Job,
     err: &E,
@@ -2844,6 +2674,7 @@ fn send_job_error_email<E: Debug>(
         .with_context(|| format!("Failed to send error email for job {}", job.job_id))
 }
 
+/// Get the FTP path a user would use to download the file at `output`
 fn get_ftp_path(output: &Path, config: &Config) -> anyhow::Result<url::Url> {
     let server = &config.execution.ftp_download_server;
     let ftp_root = &config
@@ -2857,6 +2688,9 @@ fn get_ftp_path(output: &Path, config: &Config) -> anyhow::Result<url::Url> {
     get_ftp_path_from_dirs(&output, server, ftp_root)
 }
 
+/// Construct the FTP path a user would use to download the file `output` given
+/// the server URL and root path (i.e., where users start when they FTP in to the
+/// server).
 pub fn get_ftp_path_from_dirs(
     output: &Path,
     ftp_download_server: &url::Url,
@@ -2885,6 +2719,15 @@ pub fn get_ftp_path_from_dirs(
 mod tests {
     use super::*;
     use crate::test_utils::{init_logging, make_dummy_config_with_temp_dirs, open_test_database};
+
+    #[test]
+    fn test_max_default_end_date() {
+        let today = chrono::Utc::now().date_naive();
+        assert!(
+            DEFAULT_MAX_SUB_DATE > today,
+            "DEFAULT_MAX_SUB_DATE is in the past, update to a date in the future"
+        );
+    }
 
     #[tokio::test]
     async fn test_creating_ginput_args_json() {
@@ -2925,9 +2768,10 @@ mod tests {
 
         dbg!(&config);
 
-        let ginput_args = setup_ginput_args_for_date(&mut conn, date, &job, &config, false)
-            .await
-            .expect("Should be able to create ginput arguments");
+        let ginput_args =
+            call_ginput_run::setup_ginput_args_for_date(&mut conn, date, &job, &config, false)
+                .await
+                .expect("Should be able to create ginput arguments");
 
         // Because writing the arguments is wrapped up in run_gen_priors_for_date, but I want to
         // just write out arguments (without running ginput) to have a test automation file to

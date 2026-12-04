@@ -1,3 +1,4 @@
+//! Definitions of `ginput`'s output files and directory structures.
 use std::{
     collections::BTreeMap,
     fmt::Display,
@@ -17,6 +18,7 @@ use crate::{
     utils::{self, parse_filename_datetime},
 };
 
+/// Represents the various kinds of files `ginput` can generate.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, strum::VariantArray)]
 pub enum PriorFileKind {
     Mod,
@@ -32,6 +34,7 @@ impl Display for PriorFileKind {
 }
 
 impl PriorFileKind {
+    /// The extension associated with each file, without a leading "."
     fn extension(&self) -> &'static str {
         match self {
             PriorFileKind::Mod => "mod",
@@ -41,6 +44,7 @@ impl PriorFileKind {
         }
     }
 
+    /// Return the kind and stem (i.e., name without the suffix) of a file given its name (not full path).
     fn stem_from_name(name: &str) -> Option<(Self, &str)> {
         if let Some(stem) = name.strip_suffix(".map.nc") {
             Some((PriorFileKind::MapNc, stem))
@@ -55,6 +59,11 @@ impl PriorFileKind {
         }
     }
 
+    /// Return the glob pattern that would match this file kind in a given
+    /// directory.
+    ///
+    /// If `date` is `Some(...)`, then the pattern will encode the date as well
+    /// so that it only matches files for that date.
     pub fn glob_pat(&self, date: Option<NaiveDate>) -> String {
         if let Some(d) = date {
             format!("*{}??Z*.{}", d.format("%Y%m%d"), self.extension())
@@ -63,6 +72,8 @@ impl PriorFileKind {
         }
     }
 
+    /// Return the name that should be used for the bottom subdirectory
+    /// of an output tree for this file kind.
     pub fn tree_subdir(&self) -> &'static str {
         match self {
             PriorFileKind::Mod => "vertical",
@@ -71,22 +82,36 @@ impl PriorFileKind {
         }
     }
 
+    /// Return the slice of file kinds that represent MAP-type files.
     pub fn map_file_kinds() -> &'static [Self] {
         &[Self::MapTxt, Self::MapNc]
     }
 }
 
+/// A trait used for types that represent an output file tree of `ginput` data.
 pub trait GinputOutputTree {
+    /// A description of the tree type and instance, used mainly for error messages.
     fn describe(&self) -> String;
+
+    /// Return the list of files under this tree for a given site and (optionally) date.
     fn files_for_site(
         &self,
         site_id: &str,
         date: Option<NaiveDate>,
     ) -> anyhow::Result<Vec<FileSet>>;
+
+    /// Return the name that should be used for the met type subdirectory of the
+    /// output tree, e.g. "fpit", "it", etc.
     fn met_subdir_for_file_set(&self, files: &FileSet) -> anyhow::Result<String>;
+
+    /// Return the job ID that can be used for the root of an output tree. If the
+    /// job ID is not known, this can return 0 or a positive number.
     fn job_id(&self) -> i32;
 }
 
+/// Represents `ginput` output files extracted from an existing tarball.
+///
+/// This will make inferences of the met types and use a placeholder job ID.
 pub struct ExtractedTarball {
     pub extract_dir: PathBuf,
     pub site_id: String,
@@ -153,6 +178,10 @@ impl GinputOutputTree for ExtractedTarball {
     }
 }
 
+/// Infer the met subdir name to use for a given .mod file, either from its path
+/// or its header.
+///
+/// Returns `None` if it cannot infer the met name.
 fn infer_met_from_mod_file(mod_file: &Path) -> anyhow::Result<Option<String>> {
     // Prefer to infer the met subdir from the existing directory structure, if possible.
     // That way, we don't change that directory when we repack the tar file.
@@ -165,6 +194,9 @@ fn infer_met_from_mod_file(mod_file: &Path) -> anyhow::Result<Option<String>> {
     }
 }
 
+/// Infer the met subdir name to use for a given .mod file from its path.
+///
+/// Returns `None` if the `.mod` does not appear to be in a tree layout.
 fn infer_met_from_mod_file_path(mod_file: &Path) -> anyhow::Result<Option<String>> {
     if mod_file_in_tree(mod_file) {
         // We're in a tree format which should be met/site/vertical/*.mod, so infer the
@@ -181,6 +213,7 @@ fn infer_met_from_mod_file_path(mod_file: &Path) -> anyhow::Result<Option<String
     }
 }
 
+/// Returns `true` if the `mod_file` is in a `ginput` output tree layout.
 pub(crate) fn mod_file_in_tree(mod_file: &Path) -> bool {
     let parent_dir_name = mod_file
         .parent()
@@ -189,6 +222,12 @@ pub(crate) fn mod_file_in_tree(mod_file: &Path) -> bool {
     parent_dir_name.is_some_and(|name| name == PriorFileKind::Mod.tree_subdir())
 }
 
+/// Infer the met subdir from the `.mod` file's header.
+///
+/// This will use the met from the first source line in the header.
+/// If there are different mets on different lines, a warning is printed.
+/// If it cannot find a source line (based on the presence of colons to split on),
+/// it returns `None`.
 fn infer_met_from_mod_file_header(mod_file: &Path) -> anyhow::Result<Option<String>> {
     let f = std::fs::File::open(mod_file)?;
     let rdr = BufReader::new(f);
@@ -313,6 +352,8 @@ impl<'j, 'c> GinputOutputTree for JobOutputTree<'j, 'c> {
 }
 
 /// The files for a single date/time and location.
+///
+/// The MAP file types are optional since they may or may not be included.
 #[derive(Debug, PartialEq)]
 pub struct FileSet {
     pub(crate) mod_file: PathBuf,
@@ -325,6 +366,7 @@ impl IntoIterator for FileSet {
     type Item = (PriorFileKind, PathBuf);
     type IntoIter = std::iter::Flatten<std::array::IntoIter<Option<(PriorFileKind, PathBuf)>, 4>>;
 
+    /// Turn the [`FileSet`] into an iterator over [`PriorFileKind`] and [`PathBuf`] pairs.
     fn into_iter(self) -> Self::IntoIter {
         [
             Some((PriorFileKind::Mod, self.mod_file)),
@@ -337,6 +379,7 @@ impl IntoIterator for FileSet {
     }
 }
 
+/// A builder for [`FileSet`]
 #[derive(Debug, Default)]
 pub(crate) struct PartialFileSet {
     pub(crate) mod_file: Option<PathBuf>,
@@ -346,6 +389,9 @@ pub(crate) struct PartialFileSet {
 }
 
 impl PartialFileSet {
+    /// Convert this into a proper [`FileSet`].
+    ///
+    /// Returns an error if the `.mod` or `.vmr` file were not set.
     pub(crate) fn finalize(self, key: &FileSetKey) -> anyhow::Result<FileSet> {
         let mod_file = self
             .mod_file
@@ -444,6 +490,8 @@ pub(crate) fn file_sets_under_dir(p: &Path) -> anyhow::Result<Vec<FileSet>> {
     file_sets_from_files(files.into_iter())
 }
 
+/// Given an iterator over [`PathBuf`]s, produce the collection of [`FileSet`]s
+/// that represents the files listed in that iterator.
 pub(crate) fn file_sets_from_files(
     files: impl Iterator<Item = PathBuf>,
 ) -> anyhow::Result<Vec<FileSet>> {

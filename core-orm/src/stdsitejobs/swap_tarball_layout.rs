@@ -12,6 +12,11 @@ use crate::{
     MySqlConn,
 };
 
+/// Convert `tgz_in` to `new_layout` and write the updated file at `tgz_out`.
+/// `tgz_in` and `tgz_out` can be the same path. `processing_key` determines
+/// which `ginput` instance is used to add `.map` or `.map.nc` files (if needed);
+/// if it is [`JobProcKey::Default`], the the default ginput instance for the file's
+/// date is used.
 pub async fn update_tarball(
     config: &Config,
     tgz_in: &Path,
@@ -48,6 +53,27 @@ pub async fn update_tarball(
     Ok(())
 }
 
+/// Update all tarballs for the given standard site to the new layout, and change the
+/// target layout in the database.
+///
+/// This allows us to update the tarballs for a given standard site without needing
+/// to rerun `ginput` from scratch for the full record. Since `.map` and `.map.nc`
+/// files are quick to produce compared to the `.mod` and `.vmr` files, this is
+/// much more efficient.
+///
+/// Note that:
+///
+/// - If `new_layout` matches the existing layout defined in the database for
+///   that site, this function returns without doing any work.
+/// - This does all the work to switch the tarballs in a temporary working
+///   directory and only overwrites the existing files once all the files
+///   converted successfully. Updating the database is the last step, only
+///   done if everything else completed successfully.
+/// - If something goes wrong or if `keep_work_dir = true`, this working directory
+///   is not deleted so you can investigate the issue.
+/// - If `processing_key = JobProcKey::Default`, the default `ginput` instance
+///   for each files' date is used to add `.map`/`.map.nc` files. Otherwise,
+///   the specified `ginput` instance is used.
 pub async fn change_std_site_tar_layout(
     conn: &mut MySqlConn,
     config: &Config,
@@ -144,6 +170,10 @@ pub async fn change_std_site_tar_layout(
     Ok(())
 }
 
+/// Helper function that converts all tarballs associated with the `site_jobs` to
+/// `new_layout` under `working_path`. The files will have their whole path
+/// appended under `working_path` (not just the file name). Thus, if the tarballs
+/// give absolute paths, the entire absolute path is appended to `working_path`.
 async fn update_std_site_tarballs<'j>(
     config: &Config,
     site_jobs: &'j [StdSiteJob],
@@ -202,6 +232,10 @@ async fn update_std_site_tarballs<'j>(
     Ok(orig_to_new)
 }
 
+/// Create a backup of the tarballs for `site_jobs` under `backup_path`.
+/// The backups will have their whole path appended under `working_path`
+/// (not just the file name). Thus, if the tarballs give absolute paths,
+/// the entire absolute path is appended to `backup_path`.
 fn backup_tarballs(site_jobs: &[StdSiteJob], backup_path: &Path) -> anyhow::Result<()> {
     let mut n_backed_up = 0;
     for job in site_jobs.iter() {

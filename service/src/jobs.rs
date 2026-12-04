@@ -6,7 +6,8 @@ use log::{debug, error, info, warn};
 use orm::{
     config::{Config, GinputCfgKey},
     jobs::{
-        start_lut_regen_job, start_o2_update_job, start_priors_gen_job, GinputHandle, Job, JobState,
+        call_ginput_regen_lut::start_lut_regen_job, call_ginput_run::start_priors_gen_job,
+        call_ginput_update_o2::start_o2_update_job, GinputHandle, Job, JobState,
     },
     MySqlPC, PoolWrapper,
 };

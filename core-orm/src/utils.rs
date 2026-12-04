@@ -411,6 +411,10 @@ pub fn check_start_end_date(
     };
 }
 
+/// Parse a datetime in YYYYMMDDHHZ (year/month/day/hour + literal "Z") format.
+///
+/// This is the format used in `ginput` file names, but `chrono` cannot easily parse it
+/// due to the missing minutes.
 pub fn parse_filename_datetime(datetime_str: &str) -> anyhow::Result<NaiveDateTime> {
     let mut parsed = chrono::format::Parsed::new();
     let items = chrono::format::StrftimeItems::new("%Y%m%d%HZ");
@@ -422,6 +426,7 @@ pub fn parse_filename_datetime(datetime_str: &str) -> anyhow::Result<NaiveDateTi
         .with_context(|| format!("invalid format for ginput file datetime '{datetime_str}', could not convert to final datetime"))
 }
 
+/// Format `lat` (with south as negative) as a string using "N" or "S" and the `prec` digits after the decimal.
 pub fn format_lat_str(lat: f32, prec: u8) -> String {
     let ns = if lat >= 0.0 { "N" } else { "S" };
     let lat = lat.abs();
@@ -438,6 +443,7 @@ pub fn format_lat_str(lat: f32, prec: u8) -> String {
     }
 }
 
+/// Format `lon` (with west as negative) as a string using "E" or "W" and the `prec` digits after the decimal.
 pub fn format_lon_str(lon: f32, prec: u8) -> String {
     let lon = if lon > 180.0 { lon - 360.0 } else { lon };
     let ew = if lon >= 0.0 { "E" } else { "W" };
@@ -460,6 +466,12 @@ pub fn default_true() -> bool {
     true
 }
 
+/// Convert text from hardwrapped to softwrapped.
+///
+/// The resulting text will assume that a newline followed
+/// by non-blank text was there to wrap the text to fit
+/// some width. Such single newlines are replaced with a space.
+/// Blank lines indicate a proper paragraph break.
 pub fn softwrap<R: std::io::BufRead>(reader: R, buf: &mut String) -> std::io::Result<()> {
     let mut found_blank = false;
     let mut needs_space = false;
@@ -709,6 +721,10 @@ pub fn copy_if_needed(orig: &Path, new: &Path) -> anyhow::Result<()> {
     Ok(())
 }
 
+/// Match a glob pattern and collect the matched paths into a vector.
+///
+/// Returns an `Err` if there is an error constructing the glob or
+/// accessing the matches.
 pub fn glob_list(pattern: &str) -> anyhow::Result<Vec<PathBuf>> {
     let it = glob::glob(pattern)?;
     let x: Vec<PathBuf> = it.try_collect()?;
@@ -749,6 +765,7 @@ where
     Ok(())
 }
 
+/// Decompress and extract a gzipped tarball under `working_dir`.
 pub(crate) fn unpack_tarball(tarball: &Path, working_dir: &Path) -> anyhow::Result<()> {
     let file = std::fs::File::open(tarball)
         .with_context(|| format!("error opening tarball {}", tarball.display()))?;
@@ -765,6 +782,9 @@ pub(crate) fn unpack_tarball(tarball: &Path, working_dir: &Path) -> anyhow::Resu
     Ok(())
 }
 
+/// Add all files under `dir` to `files`.
+///
+/// The paths added will be the result of [`std::fs::read_dir`] on `dir`.
 pub fn list_files_recursive(dir: &Path, files: &mut Vec<PathBuf>) -> anyhow::Result<()> {
     let entries = std::fs::read_dir(dir)
         .with_context(|| format!("error reading directory {}", dir.display()))?;
@@ -780,6 +800,32 @@ pub fn list_files_recursive(dir: &Path, files: &mut Vec<PathBuf>) -> anyhow::Res
     Ok(())
 }
 
+/// Convert `path` into a relative path that can be appended to another
+/// path. This is most useful for absolute paths that otherwise truncate
+/// the preceding path when used with [`Path::join`]. Note that the path
+/// cannot contain "..", nor can Windows device paths be converted.
+///
+/// ```
+/// use std::path::PathBuf;
+/// use tccon_priors_orm::utils::path_to_archive_relative;
+///
+/// let p = path_to_archive_relative(&PathBuf::from("a/b")).unwrap();
+/// assert_eq!(p, PathBuf::from("a/b"));
+///
+/// // Absolute paths become relative
+/// let p = path_to_archive_relative(&PathBuf::from("/usr/bin/ls")).unwrap();
+/// assert_eq!(p, PathBuf::from("usr/bin/ls"));
+///
+/// // Intermediate "." entries are skipped
+/// let p = path_to_archive_relative(&PathBuf::from("./here")).unwrap();
+/// assert_eq!(p, PathBuf::from("here"));
+/// let p = path_to_archive_relative(&PathBuf::from("/usr/./local/./bin")).unwrap();
+/// assert_eq!(p, PathBuf::from("usr/local/bin"));
+///
+/// // References to ".." are an error
+/// let res = path_to_archive_relative(&PathBuf::from("/home/user/../../"));
+/// assert!(res.is_err());
+/// ```
 pub fn path_to_archive_relative(path: &Path) -> std::io::Result<PathBuf> {
     let invalid = |msg: &str| {
         std::io::Error::new(

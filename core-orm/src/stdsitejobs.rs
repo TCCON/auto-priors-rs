@@ -1405,6 +1405,7 @@ impl StdSiteJob {
     }
 }
 
+/// Return the two-character site ID and data date from a path to a standard site tarball.
 pub fn site_id_and_date_from_std_tarball_name(
     tarball: &Path,
 ) -> anyhow::Result<(String, NaiveDate)> {
@@ -1446,7 +1447,8 @@ pub fn site_id_and_date_from_std_tarball_name(
     Ok((site_id, date))
 }
 
-/// Given a path to a standard site tarball, extract the site ID and date.
+/// Given a path to a standard site tarball, extract the site ID and date
+/// and infer the processing configuration used for it.
 ///
 /// Will error if:
 /// - The filename does not follow the pattern "XX_ggg_inputs_YYYYMMDD.tgz"

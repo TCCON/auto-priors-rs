@@ -147,16 +147,19 @@ pub async fn open_test_database(reset_db: bool) -> anyhow::Result<(PoolWrapper, 
     Ok((pool, test_db))
 }
 
+/// Path to the `test_input` directory for the ORM crate.
 pub fn test_data_orm() -> PathBuf {
     Path::new(env!("CARGO_MANIFEST_DIR")).join("src/test_inputs/")
 }
 
+/// Construct a path to a tarball file with name `name` under "tarballs" in the ORM test data directory.
 pub fn test_data_orm_tarball_path(name: &str) -> PathBuf {
     crate::test_utils::test_data_orm()
         .join("tarballs")
         .join(name)
 }
 
+/// Create a configuration with paths set to be under `scratch_root`.
 pub fn make_dummy_config(scratch_root: PathBuf) -> anyhow::Result<crate::config::Config> {
     let s = include_str!("test_inputs/test_config.toml");
     let mut cfg: crate::config::Config = toml::from_str(s)?;
@@ -173,6 +176,8 @@ pub fn make_dummy_config(scratch_root: PathBuf) -> anyhow::Result<crate::config:
     Ok(cfg)
 }
 
+/// Create a configuration with paths under a temporary directory with the specified
+/// `prefix` and create the necessary directories.
 pub fn make_dummy_config_with_temp_dirs(
     prefix: &str,
 ) -> anyhow::Result<(crate::config::Config, TestRootDir)> {

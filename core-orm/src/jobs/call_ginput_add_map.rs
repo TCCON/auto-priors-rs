@@ -1,3 +1,4 @@
+//! Implements the interface to call the `add-map` subcommand to `ginput`'s automation CLI.
 use std::{
     collections::BTreeMap,
     path::{Path, PathBuf},
@@ -16,17 +17,34 @@ use crate::{
     },
 };
 
+/// The arguments to serialize to JSON when calling `ginput` to add MAP files.
 pub(crate) type GinputAddMapsArgs = Vec<GinputAddMapsArgDict>;
 
+/// The inner arguments for adding MAP files.
+///
+/// Since the `add-map` subcommand takes a list of dicts as its JSON,
+/// this represent the inner dictionary.
 #[derive(Debug, serde::Serialize)]
 pub(crate) struct GinputAddMapsArgDict {
+    /// Pairs of `.mod` and `.vmr` files to add `.map` or `.map.nc` files for
     mod_vmr_files: Vec<ModVmrPair>,
+
+    /// Directory to write the `.map` and/or `.map.nc` files into.
     output_dir: PathBuf,
+
+    /// Two-character abbreviation for the site for which the `.map`/`.map.nc`
+    /// files are being added.
     site_abbrev: String,
+
+    /// Which format(s) of MAP files to produce.
     map_file_format: MapFmt,
+
+    /// Whether `ginput` should create the output directory (and its parents)
+    /// if they are missing.
     mkdirs: bool,
 }
 
+/// Represents a single pair of `.mod` and `.vmr` files to which MAP files are added.
 #[derive(Debug, serde::Serialize)]
 struct ModVmrPair {
     #[serde(rename = "mod")]
@@ -35,6 +53,7 @@ struct ModVmrPair {
     vmr_file: PathBuf,
 }
 
+/// Spawn a thread to run `ginput` to create the MAP files.
 pub fn start_add_map_job(
     data_path: PathBuf,
     expected_file_kinds: Vec<PriorFileKind>,
@@ -56,6 +75,7 @@ pub fn start_add_map_job(
     })
 }
 
+/// Execute the work to add MAP files.
 async fn run_add_map_job(
     data_path: PathBuf,
     expected_file_kinds: Vec<PriorFileKind>,
@@ -84,6 +104,8 @@ async fn run_add_map_job(
     Ok(())
 }
 
+/// Given `data_path` which contains `.mod` and `.vmr` files, generate the arguments
+/// to make `.map` and/or `.map.nc` files.
 fn make_args_from_data_path(
     data_path: &Path,
     expected_file_kinds: &[PriorFileKind],
@@ -98,6 +120,8 @@ fn make_args_from_data_path(
     make_args_from_file_sets(file_sets.into_iter(), expected_file_kinds, site_abbrev)
 }
 
+/// Given an iterator of [`FileSet`]s, generate the arguments
+/// to make `.map` and/or `.map.nc` files.
 fn make_args_from_file_sets(
     file_sets: impl Iterator<Item = FileSet>,
     expected_file_kinds: &[PriorFileKind],
@@ -149,6 +173,8 @@ fn make_args_from_file_sets(
     }
 }
 
+/// Figure out what directory a `.map`/`.map.nc` file should be written to
+/// given the `.mod` file it will be produced from.
 fn infer_map_output_dir(mod_file: &Path) -> anyhow::Result<PathBuf> {
     if mod_file_in_tree(mod_file) {
         // .mod file is under $met/$site/vertical, map files should go in $met/$site/maps-vertical
@@ -170,6 +196,8 @@ fn infer_map_output_dir(mod_file: &Path) -> anyhow::Result<PathBuf> {
     }
 }
 
+/// Set the [`MapFmt`] to pass to `ginput` based on the current argument
+/// and whether we are missing a `.map` or `.map.nc` file.
 fn update_map_fmt(curr_fmt: MapFmt, missing_txt_map: bool, missing_nc_map: bool) -> MapFmt {
     match (curr_fmt, missing_txt_map, missing_nc_map) {
         // If we're missing both formats, we need to produce both

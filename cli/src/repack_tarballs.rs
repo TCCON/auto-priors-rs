@@ -36,10 +36,16 @@ pub struct RepackCli {
     // processing_key: JobProcKey,
 }
 
+/// CLI entry point to change the layout of specific tarball files to a new layout.
+///
+/// Note: changing a standard site's tarballs is done in [`crate::stdsites::change_tar_layout_cli`].
 pub async fn repack_tarballs_cli(config: &Config, cli: RepackCli) -> anyhow::Result<()> {
     repack_tarballs(config, cli.tarballs, cli.output_dir, cli.new_layout).await
 }
 
+/// Change the layout of specific tarball files to a new layout.
+///
+/// Note: changing a standard site's tarballs is done in [`crate::stdsites::change_tar_layout_cli`].
 async fn repack_tarballs(
     config: &Config,
     tarballs: Vec<PathBuf>,

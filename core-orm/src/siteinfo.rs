@@ -165,6 +165,8 @@ impl Display for StdOutputStructure {
 }
 
 impl StdOutputStructure {
+    /// Returns `true` if this structure puts all `.mod`, `.vmr`, `.map`, and `.map.nc` files
+    /// in the root of the tarball.
     pub fn is_flat(&self) -> bool {
         match self {
             StdOutputStructure::FlatModVmr => true,
@@ -176,6 +178,7 @@ impl StdOutputStructure {
         }
     }
 
+    /// Returns `true` if this structure keeps all files organized in `ginputs` output tree layout.
     pub fn is_tree(&self) -> bool {
         match self {
             StdOutputStructure::FlatModVmr => false,
@@ -187,6 +190,7 @@ impl StdOutputStructure {
         }
     }
 
+    /// Returns a slice of [`PriorFileKind`]s that this structure should hold.
     pub(crate) fn included_files(&self) -> &'static [PriorFileKind] {
         match self {
             StdOutputStructure::FlatModVmr | StdOutputStructure::TreeModVmr => {
@@ -266,6 +270,8 @@ impl StdOutputStructure {
         Ok(tarball_files)
     }
 
+    /// Create a gzipped tarball at `tgz_out` for the site given by `site_id` from files
+    /// in an output format defined by `output_tree`.
     pub fn make_std_site_tarball_from_tree<O: GinputOutputTree>(
         &self,
         tgz_out: &Path,
@@ -276,6 +282,8 @@ impl StdOutputStructure {
         utils::write_tgz(tgz_out, files_for_tarball)
     }
 
+    /// Return a vector that maps file paths on disk to paths inside the tarball
+    /// for files in the given `job` for the given site and date.
     pub fn get_job_files_for_tarball_by_date(
         &self,
         job: &Job,
@@ -287,6 +295,9 @@ impl StdOutputStructure {
         self.get_files(&job_output, site_id, Some(date))
     }
 
+    /// Return a vector that maps file paths on disk to paths inside the tarball
+    /// for files in the output layout defined by `output_tree` for the given
+    /// site and date.
     fn get_files<O>(
         &self,
         output_tree: &O,
@@ -314,6 +325,13 @@ impl StdOutputStructure {
         Ok(tarball_file_map)
     }
 
+    /// Extend `tarball_file_map` with files mapped to a tree structure in the tarball.
+    ///
+    /// `site_id` and `output_tree` help defined the tree structure. `files` is the list
+    /// of files to add to the map.
+    ///
+    /// Note that this tree structure is created independently of how `ginput` structures
+    /// its output.
     fn add_files_in_tree<O: GinputOutputTree>(
         &self,
         tarball_file_map: &mut Vec<(PathBuf, PathBuf)>,
@@ -362,6 +380,7 @@ impl StdOutputStructure {
         Ok(())
     }
 
+    /// Extend `tarball_file_map` with files mapped to a flat structure in the tarball.
     fn add_files_flat(
         &self,
         tarball_file_map: &mut Vec<(PathBuf, PathBuf)>,
@@ -383,6 +402,8 @@ impl StdOutputStructure {
         Ok(())
     }
 
+    /// Infer which variant of [`StdOutputStructure`] is contained in a
+    /// given `.tgz` file.
     #[allow(dead_code)] // used in tests
     pub(crate) fn from_tarball(targz: &Path) -> anyhow::Result<Self> {
         let mut is_tree = false;
@@ -476,6 +497,7 @@ impl TryFrom<QStdSite> for StdSite {
 }
 
 impl StdSite {
+    /// Get the TCCON two-character site ID that corresponds to the database ID for that site.
     pub async fn primary_key_to_site_id(
         conn: &mut MySqlConn,
         site_prim_key: i32,
@@ -491,6 +513,7 @@ impl StdSite {
         return Ok(site.site_id);
     }
 
+    /// Get the database ID that corresponds to a TCCON two-character site ID.
     pub async fn site_id_to_primary_key(
         conn: &mut MySqlConn,
         site_id: &str,

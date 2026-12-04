@@ -736,10 +736,11 @@ pub async fn create_ginput_args_json(
 
         let date_iter = DateIterator::new_one_range(job.start_date, job.end_date);
         for date in date_iter {
-            let ginput_args =
-                orm::jobs::setup_ginput_args_for_date(conn, date, &job, config, false)
-                    .await
-                    .with_context(|| format!("Error creating arguments for job ID = {jid}"))?;
+            let ginput_args = orm::jobs::call_ginput_run::setup_ginput_args_for_date(
+                conn, date, &job, config, false,
+            )
+            .await
+            .with_context(|| format!("Error creating arguments for job ID = {jid}"))?;
             if let Some(output_path) = output_dir {
                 let date_fmt = date.format("%Y%m%d");
                 let args_file = output_path.join(format!("ginput_args_job{jid}_{date_fmt}.json"));
