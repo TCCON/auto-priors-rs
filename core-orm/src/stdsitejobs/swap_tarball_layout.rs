@@ -36,11 +36,14 @@ pub async fn update_tarball(
     .with_context(|| format!("error starting add-map job for {}", tgz_in.display()))?
     .with_context(|| format!("error executing add-map job for {}", tgz_in.display()))?;
 
-    new_layout.make_std_site_tarball_from_tree(
-        tgz_out,
-        &extracted_tree.site_id,
-        &extracted_tree,
-    )?;
+    new_layout
+        .make_std_site_tarball_from_tree(tgz_out, &extracted_tree.site_id, &extracted_tree)
+        .with_context(|| {
+            format!(
+                "error occurred writing updated tarball {}",
+                tgz_out.display()
+            )
+        })?;
 
     Ok(())
 }
@@ -90,17 +93,19 @@ pub async fn change_std_site_tar_layout(
         .tempdir()
         .with_context(|| format!("error creating working directory for {site_id} repacking"))?;
 
-    let orig_to_new = update_all_site_tarballs(
+    let orig_to_new = update_std_site_tarballs(
         config,
         &site_jobs,
         working_dir.path(),
         new_layout,
         processing_key,
     )
-    .await?;
+    .await
+    .with_context(|| format!("error occurred while updating {site_id} tarballs"))?;
 
     if let Some(backup_path) = backup_in {
-        backup_tarballs(&site_jobs, backup_path)?;
+        backup_tarballs(&site_jobs, backup_path)
+            .with_context(|| format!("error occurred while backing up {site_id} tarballs"))?;
     }
 
     let mut n_error = 0;
@@ -139,7 +144,7 @@ pub async fn change_std_site_tar_layout(
     Ok(())
 }
 
-async fn update_all_site_tarballs<'j>(
+async fn update_std_site_tarballs<'j>(
     config: &Config,
     site_jobs: &'j [StdSiteJob],
     working_path: &Path,
@@ -162,6 +167,20 @@ async fn update_all_site_tarballs<'j>(
             )
         })?;
         let new_tgz = working_path.join(&rel_path);
+        let parent = new_tgz.parent().ok_or_else(|| {
+            anyhow::anyhow!(
+                "could not get parent of new .tgz file, {}",
+                new_tgz.display()
+            )
+        })?;
+        if !parent.exists() {
+            std::fs::create_dir_all(parent).with_context(|| {
+                format!(
+                    "error occurred creating {} to write new .tgz into",
+                    parent.display()
+                )
+            })?;
+        }
         update_tarball(
             config,
             &orig_tgz,
@@ -193,6 +212,20 @@ fn backup_tarballs(site_jobs: &[StdSiteJob], backup_path: &Path) -> anyhow::Resu
         let rel_path = path_to_archive_relative(orig_tgz)
             .with_context(|| format!("unable to make path {} relative", orig_tgz.display()))?;
         let bckp_tgz = backup_path.join(rel_path);
+        let parent = bckp_tgz.parent().ok_or_else(|| {
+            anyhow::anyhow!(
+                "could not get parent directory of intended backup file, {}",
+                bckp_tgz.display()
+            )
+        })?;
+        if !parent.exists() {
+            std::fs::create_dir_all(parent).with_context(|| {
+                format!(
+                    "error occurred creating parent directory {} during .tgz backup",
+                    parent.display()
+                )
+            })?;
+        }
         std::fs::copy(orig_tgz, &bckp_tgz)
             .with_context(|| format!("error making a backup of {}", orig_tgz.display()))?;
         n_backed_up += 1;
@@ -213,13 +246,18 @@ mod tests {
 
     use itertools::Itertools;
 
+    use chrono::NaiveDate;
+
     use super::*;
     use crate::{
-        config::GinputConfig,
+        config::{GinputConfig, ProcCfgKey},
+        siteinfo::SiteType,
+        stdsitejobs::StdSiteJobState,
         test_utils::{
-            get_workspace_testing_dir, init_logging, make_dummy_config, test_data_orm_tarball_path,
-            TestRootDir,
+            get_workspace_testing_dir, init_logging, make_dummy_config, open_test_database,
+            test_data_orm_tarball_path, TestDb, TestRootDir,
         },
+        PoolWrapper,
     };
 
     // Tests for repacking between flat and tree layouts. The first group covers conversions where
@@ -627,13 +665,63 @@ mod tests {
         );
 
         let src_by_path = read_tarball_files(&tgz_in);
-        let src_files: FilesByName = src_by_path
+        // A tree source keeps its met directory; a flat one falls back on EXPECTED_TREE_MET.
+        let met = tree_met_from_source(&src_by_path).unwrap_or_else(|| {
+            check_no_met_header_lines(src_name, &files_by_name(&src_by_path));
+            EXPECTED_TREE_MET.to_string()
+        });
+        check_converted_tarball(
+            &context,
+            &src_by_path,
+            &read_tarball_files(&tgz_out),
+            site_id,
+            new_layout,
+            &met,
+        );
+    }
+
+    fn files_by_name(files: &FilesByPath) -> FilesByName {
+        files
             .iter()
             .map(|(p, data)| (file_name(p).to_string(), data.clone()))
-            .collect();
-        let out_files = read_tarball_files(&tgz_out);
+            .collect()
+    }
+
+    /// The met directory of a tree tarball's .mod files (`job*/{met}/{site}/vertical/*.mod`), or
+    /// `None` if the tarball is flat.
+    fn tree_met_from_source(src_by_path: &FilesByPath) -> Option<String> {
+        src_by_path
+            .keys()
+            .find(|p| file_name(p).ends_with(".mod"))
+            .and_then(|p| {
+                let parts: Vec<_> = p.iter().collect();
+                (parts.len() >= 4).then(|| parts[parts.len() - 4].to_str().unwrap().to_string())
+            })
+    }
+
+    /// Check a tarball converted to `new_layout`, which needs map files that are not all in the
+    /// source (`src_by_path`), against the source:
+    ///
+    /// - every source file the layout keeps is in the output, unchanged,
+    /// - a map file of each kind the layout needs was generated for every .mod file that did not
+    ///   already have one, and looks like a real map file,
+    /// - map files the layout does not keep are not in the output, and
+    /// - the files are laid out correctly for the layout, with `tree_met` as the met directory
+    ///   for tree layouts.
+    ///
+    /// `site_id` must match the site ID ginput was given, since it uses it to name the generated
+    /// map files.
+    fn check_converted_tarball(
+        context: &str,
+        src_by_path: &FilesByPath,
+        out_files: &FilesByPath,
+        site_id: &str,
+        new_layout: StdOutputStructure,
+        tree_met: &str,
+    ) {
+        let src_files = files_by_name(src_by_path);
         let mut out_by_name = FilesByName::new();
-        for (path, data) in &out_files {
+        for (path, data) in out_files {
             let prev = out_by_name.insert(file_name(path).to_string(), data.clone());
             assert!(
                 prev.is_none(),
@@ -679,28 +767,13 @@ mod tests {
             "{context}: wrong set of files in output"
         );
         for name in &generated {
-            check_generated_map(&context, name, &out_by_name[name]);
+            check_generated_map(context, name, &out_by_name[name]);
         }
 
         if new_layout.is_flat() {
-            check_flat_paths(&context, &out_files);
+            check_flat_paths(context, out_files);
         } else {
-            // A tree source keeps its met directory; a flat one falls back on EXPECTED_TREE_MET.
-            let src_met = src_by_path
-                .keys()
-                .find(|p| file_name(p).ends_with(".mod"))
-                .and_then(|p| {
-                    let parts: Vec<_> = p.iter().collect();
-                    (parts.len() >= 4).then(|| parts[parts.len() - 4].to_str().unwrap().to_string())
-                });
-            let met = match src_met {
-                Some(m) => m,
-                None => {
-                    check_no_met_header_lines(src_name, &src_files);
-                    EXPECTED_TREE_MET.to_string()
-                }
-            };
-            check_tree_paths(&context, &out_files, site_id, &met);
+            check_tree_paths(context, out_files, site_id, tree_met);
         }
     }
 
@@ -798,5 +871,577 @@ mod tests {
     #[ignore = "runs ginput - requires testing/ginput-tests/py-ginput"]
     async fn test_repack_ginput_tree_nc_map_to_flat_txt_map() {
         check_repack_with_ginput("tree_nc_map.tgz", "ua", StdOutputStructure::FlatAll).await;
+    }
+
+    // ---------------------------------------------------------------------------------------
+    // Tests of `change_std_site_tar_layout`, which converts all of one standard site's tarballs
+    // listed in the database. These need a test database, so must be compiled with
+    // `--features container-tests`. The tests that convert successfully call ginput to add map
+    // files, so are ignored by default; the tests that check that errors abort the conversion
+    // do not call the real ginput. Run them all with:
+    //
+    //   cargo test -p tccon_priors_orm --features container-tests --lib \
+    //       swap_tarball_layout::tests::test_change_site -- --include-ignored
+    //
+    // Set PRIORS_TEST_FILE_ROOT to keep the tarballs (and backups) for inspection.
+    // ---------------------------------------------------------------------------------------
+
+    /// The site whose layout the tests change.
+    const CHANGED_SITE: &str = "ci";
+    /// A site that must not be affected by changing `CHANGED_SITE`.
+    const OTHER_SITE: &str = "oc";
+    /// New TCCON sites get this layout, which is what most tests start both sites with.
+    const INITIAL_LAYOUT: StdOutputStructure = StdOutputStructure::FlatModVmr;
+
+    /// The test sites: site ID, location, latitude, and longitude. These match the ginput output
+    /// in `testing/ginput-tests/comparisons/expected-structure`.
+    const TEST_SITES: [(&str, &str, f32, f32); 2] = [
+        (CHANGED_SITE, "California, USA", 34.136, -118.49),
+        (OTHER_SITE, "Oklahoma, USA", 36.604, -97.486),
+    ];
+
+    /// One date of saved ginput output: the date, the job directory under `expected-structure`
+    /// holding it, the met subdirectory (also the met in the .mod file headers), and the
+    /// processing configuration that produced it.
+    struct TestDate {
+        date: NaiveDate,
+        job_dir: &'static str,
+        met: &'static str,
+        processing_key: &'static str,
+    }
+
+    fn test_dates() -> [TestDate; 2] {
+        [
+            TestDate {
+                date: NaiveDate::from_ymd_opt(2023, 5, 31).unwrap(),
+                job_dir: "job000000002",
+                met: "fpit",
+                processing_key: "std-geosfpit",
+            },
+            TestDate {
+                date: NaiveDate::from_ymd_opt(2023, 6, 1).unwrap(),
+                job_dir: "job000000003",
+                met: "it",
+                processing_key: "std-geosit",
+            },
+        ]
+    }
+
+    /// A tarball made for the test and listed in the StdSiteJobs table.
+    struct SiteTarball {
+        site_id: &'static str,
+        met: &'static str,
+        path: PathBuf,
+    }
+
+    /// A test database with the test sites, their site information, and StdSiteJobs rows
+    /// pointing to tarballs made under a [`TestRootDir`].
+    struct SiteTestEnv {
+        test_dir: TestRootDir,
+        /// The layout both sites and all their tarballs start with.
+        initial_layout: StdOutputStructure,
+        tarballs: Vec<SiteTarball>,
+        pool: PoolWrapper,
+        _test_db: TestDb,
+    }
+
+    impl SiteTestEnv {
+        fn tarballs_for<'a>(&'a self, site_id: &'a str) -> impl Iterator<Item = &'a SiteTarball> {
+            self.tarballs.iter().filter(move |t| t.site_id == site_id)
+        }
+    }
+
+    /// Make a tarball at `tgz` with the flat `layout` from the files for `site_id` in one job's
+    /// saved ginput output: the .mod and .vmr files, plus the map files `layout` includes.
+    fn make_flat_tarball(
+        tgz: &Path,
+        test_date: &TestDate,
+        site_id: &str,
+        layout: StdOutputStructure,
+    ) {
+        assert!(
+            layout.is_flat(),
+            "test setup error: can only make flat starting tarballs, not {layout}"
+        );
+        let site_dir = get_workspace_testing_dir()
+            .join("ginput-tests")
+            .join("comparisons")
+            .join("expected-structure")
+            .join(test_date.job_dir)
+            .join(test_date.met)
+            .join(site_id);
+        let read_subdir = |subdir: &str| {
+            std::fs::read_dir(site_dir.join(subdir))
+                .unwrap_or_else(|e| {
+                    panic!(
+                        "could not read saved ginput output in {}: {e}",
+                        site_dir.display()
+                    )
+                })
+                .map(|entry| entry.unwrap().path())
+                .collect_vec()
+        };
+        let mut paths = read_subdir("vertical");
+        paths.extend(read_subdir("vmrs-vertical"));
+        for ext in expected_map_exts(layout) {
+            let suffix = format!(".{ext}");
+            let maps = read_subdir("maps-vertical")
+                .into_iter()
+                .filter(|p| file_name(p).ends_with(&suffix))
+                .collect_vec();
+            assert!(
+                !maps.is_empty(),
+                "no saved {suffix} files for {site_id} in {}",
+                site_dir.display()
+            );
+            paths.extend(maps);
+        }
+        assert!(
+            paths.len() > 2,
+            "too few saved ginput files for {site_id} in {}",
+            site_dir.display()
+        );
+
+        let files = paths
+            .into_iter()
+            .map(|p| (p.clone(), PathBuf::from(p.file_name().unwrap())))
+            .collect_vec();
+        std::fs::create_dir_all(tgz.parent().unwrap()).unwrap();
+        crate::utils::write_tgz(tgz, files).unwrap();
+        assert_eq!(
+            StdOutputStructure::from_tarball(tgz).unwrap(),
+            layout,
+            "test setup error: {} does not have the intended layout",
+            tgz.display()
+        );
+    }
+
+    /// Set up a test database and tarballs for the `change_std_site_tar_layout` tests.
+    ///
+    /// For each test site, this adds a StdSiteList row with the flat `initial_layout`, a
+    /// StdSiteInfo row, and a complete StdSiteJobs row for each test date pointing to a tarball
+    /// with that layout under `tarballs/` in the test directory. It also adds a StdSiteJobs row
+    /// with no tarball yet for `CHANGED_SITE`, which the conversion should skip.
+    async fn setup_site_test_env(prefix: &str, initial_layout: StdOutputStructure) -> SiteTestEnv {
+        init_logging();
+        let test_dir =
+            TestRootDir::new(prefix).expect("Should be able to create the test directory");
+        // With a persistent test directory, start from fresh tarballs and backups.
+        for subdir in ["tarballs", "backup"] {
+            let d = test_dir.path().join(subdir);
+            if d.exists() {
+                std::fs::remove_dir_all(&d).unwrap();
+            }
+        }
+
+        let (pool, test_db) = open_test_database(true)
+            .await
+            .expect("Should be able to open the test database");
+        let mut conn = pool
+            .get_connection()
+            .await
+            .expect("Should be able to get a database connection");
+
+        let mut tarballs = vec![];
+        for (site_id, location, lat, lon) in TEST_SITES {
+            let mut site = siteinfo::StdSite::create(&mut conn, site_id, location, SiteType::TCCON)
+                .await
+                .expect("Should be able to create the test site");
+            assert_eq!(
+                site.output_structure, INITIAL_LAYOUT,
+                "test setup error: new TCCON sites no longer default to {INITIAL_LAYOUT}"
+            );
+            if initial_layout != site.output_structure {
+                site.set_output_structure(&mut conn, initial_layout)
+                    .await
+                    .expect("Should be able to set the test site's initial layout");
+            }
+            sqlx::query!(
+                "INSERT INTO StdSiteInfo (site, location, latitude, longitude, start_date) VALUES (?, ?, ?, ?, ?)",
+                site.id,
+                location,
+                lat,
+                lon,
+                NaiveDate::from_ymd_opt(2008, 7, 1).unwrap()
+            )
+            .execute(&mut *conn)
+            .await
+            .expect("Should be able to add the test site information");
+
+            for test_date in test_dates() {
+                let tgz = test_dir.path().join("tarballs").join(site_id).join(format!(
+                    "{site_id}_ggg_inputs_{}.tgz",
+                    test_date.date.format("%Y%m%d")
+                ));
+                make_flat_tarball(&tgz, &test_date, site_id, initial_layout);
+
+                let row_id = StdSiteJob::add_std_site_job_row_from_args(
+                    &mut conn,
+                    site_id,
+                    test_date.date,
+                    &ProcCfgKey(test_date.processing_key.to_string()),
+                    StdSiteJobState::InProgress,
+                    None,
+                )
+                .await
+                .expect("Should be able to add a standard site job row");
+                StdSiteJob::get_std_job_by_id(&mut conn, row_id)
+                    .await
+                    .unwrap()
+                    .expect("Should be able to get the row just added")
+                    .set_complete(&mut conn, tgz.clone(), None)
+                    .await
+                    .expect("Should be able to set the tarball for the row");
+                tarballs.push(SiteTarball {
+                    site_id,
+                    met: test_date.met,
+                    path: tgz,
+                });
+            }
+        }
+
+        StdSiteJob::add_std_site_job_row_from_args(
+            &mut conn,
+            CHANGED_SITE,
+            NaiveDate::from_ymd_opt(2023, 6, 2).unwrap(),
+            &ProcCfgKey("std-geosit".to_string()),
+            StdSiteJobState::JobNeeded,
+            None,
+        )
+        .await
+        .expect("Should be able to add a standard site job row without a tarball");
+
+        SiteTestEnv {
+            test_dir,
+            initial_layout,
+            tarballs,
+            pool,
+            _test_db: test_db,
+        }
+    }
+
+    /// The parts of a site's StdSiteJobs rows that changing its layout must not alter, sorted by
+    /// row ID.
+    type JobRowSnapshot = Vec<(
+        i32,
+        NaiveDate,
+        ProcCfgKey,
+        StdSiteJobState,
+        Option<i32>,
+        Option<PathBuf>,
+    )>;
+
+    async fn job_rows_snapshot(conn: &mut MySqlConn, site_id: &str) -> JobRowSnapshot {
+        let mut rows = StdSiteJob::get_std_jobs_for_site(conn, site_id)
+            .await
+            .expect("Should be able to get the standard site job rows")
+            .into_iter()
+            .map(|j| (j.id, j.date, j.processing_key, j.state, j.job, j.tarfile))
+            .collect_vec();
+        rows.sort_by_key(|r| r.0);
+        rows
+    }
+
+    /// Get the layout of a site in the StdSiteList table, and check that its StdSiteJobs rows
+    /// (which get the layout from StdSiteList through a view) agree.
+    async fn site_layout(conn: &mut MySqlConn, site_id: &str) -> StdOutputStructure {
+        let layout = siteinfo::StdSite::get_by_site_id(conn, site_id)
+            .await
+            .unwrap()
+            .unwrap_or_else(|| panic!("site {site_id} missing from StdSiteList"))
+            .output_structure;
+        for row in StdSiteJob::get_std_jobs_for_site(conn, site_id)
+            .await
+            .unwrap()
+        {
+            assert_eq!(
+                row.output_structure, layout,
+                "standard site job row {} for {site_id} does not have the site's layout",
+                row.id
+            );
+        }
+        layout
+    }
+
+    /// Everything that changing a site's layout could change, for checking that a site was
+    /// unaffected: the tarballs' bytes, the StdSiteJobs rows, and the layout.
+    struct SiteState {
+        tarballs: BTreeMap<PathBuf, Vec<u8>>,
+        rows: JobRowSnapshot,
+        layout: StdOutputStructure,
+    }
+
+    async fn site_state(env: &SiteTestEnv, conn: &mut MySqlConn, site_id: &str) -> SiteState {
+        let tarballs = env
+            .tarballs_for(site_id)
+            .map(|t| (t.path.clone(), std::fs::read(&t.path).unwrap()))
+            .collect();
+        SiteState {
+            tarballs,
+            rows: job_rows_snapshot(conn, site_id).await,
+            layout: site_layout(conn, site_id).await,
+        }
+    }
+
+    fn assert_site_unchanged(context: &str, site_id: &str, before: &SiteState, after: &SiteState) {
+        for (path, data) in &before.tarballs {
+            assert!(
+                after.tarballs.get(path) == Some(data),
+                "{context}: {site_id} tarball {} changed",
+                path.display()
+            );
+        }
+        assert_eq!(
+            after.rows, before.rows,
+            "{context}: {site_id} standard site job rows changed"
+        );
+        assert_eq!(
+            after.layout, before.layout,
+            "{context}: {site_id} layout changed"
+        );
+    }
+
+    /// Change `CHANGED_SITE` from the flat `initial_layout` to `new_layout` (which needs ginput to
+    /// add map files), optionally backing up the tarballs, and check that:
+    ///
+    /// - each of its tarballs was replaced, at the path in its StdSiteJobs row, by one with the
+    ///   new layout and the expected contents (see [`check_converted_tarball`]),
+    /// - its StdSiteJobs rows are otherwise unchanged,
+    /// - its StdSiteList row has the new layout,
+    /// - backups (if requested) match the original tarballs, and
+    /// - nothing about `OTHER_SITE` changed.
+    async fn check_change_site_layout(
+        initial_layout: StdOutputStructure,
+        new_layout: StdOutputStructure,
+        with_backup: bool,
+    ) {
+        let context = format!("{CHANGED_SITE}: {initial_layout} -> {new_layout}");
+        let env = setup_site_test_env(
+            &format!("change-site-layout-{CHANGED_SITE}-{initial_layout}-to-{new_layout}"),
+            initial_layout,
+        )
+        .await;
+        let config = make_ginput_test_config(env.test_dir.path().join("scratch"));
+        let mut conn = env.pool.get_connection().await.unwrap();
+
+        let before_changed = site_state(&env, &mut conn, CHANGED_SITE).await;
+        let before_other = site_state(&env, &mut conn, OTHER_SITE).await;
+        let src_files: BTreeMap<PathBuf, FilesByPath> = env
+            .tarballs_for(CHANGED_SITE)
+            .map(|t| (t.path.clone(), read_tarball_files(&t.path)))
+            .collect();
+
+        let backup_dir = with_backup.then(|| env.test_dir.path().join("backup"));
+        if let Some(d) = &backup_dir {
+            std::fs::create_dir_all(d).unwrap();
+        }
+
+        change_std_site_tar_layout(
+            &mut conn,
+            &config,
+            CHANGED_SITE,
+            new_layout,
+            backup_dir.as_deref(),
+            JobProcKey::Default,
+            false,
+        )
+        .await
+        .unwrap_or_else(|e| panic!("{context}: changing the layout failed: {e:?}"));
+
+        for tarball in env.tarballs_for(CHANGED_SITE) {
+            let tgz_context = format!("{context} ({})", tarball.path.display());
+            assert!(
+                tarball.path.is_file(),
+                "{tgz_context}: tarball is missing after the conversion"
+            );
+            assert_eq!(
+                StdOutputStructure::from_tarball(&tarball.path).unwrap(),
+                new_layout,
+                "{tgz_context}: tarball does not have the requested layout"
+            );
+            check_converted_tarball(
+                &tgz_context,
+                &src_files[&tarball.path],
+                &read_tarball_files(&tarball.path),
+                CHANGED_SITE,
+                new_layout,
+                tarball.met,
+            );
+
+            if let Some(d) = &backup_dir {
+                let backup = d.join(path_to_archive_relative(&tarball.path).unwrap());
+                assert!(
+                    std::fs::read(&backup).ok().as_ref()
+                        == before_changed.tarballs.get(&tarball.path),
+                    "{tgz_context}: backup at {} is missing or does not match the original",
+                    backup.display()
+                );
+            }
+        }
+
+        let after_changed = site_state(&env, &mut conn, CHANGED_SITE).await;
+        assert_eq!(
+            after_changed.layout, new_layout,
+            "{context}: StdSiteList does not have the new layout"
+        );
+        assert_eq!(
+            after_changed.rows, before_changed.rows,
+            "{context}: standard site job rows changed (other than the layout)"
+        );
+
+        let after_other = site_state(&env, &mut conn, OTHER_SITE).await;
+        assert_site_unchanged(&context, OTHER_SITE, &before_other, &after_other);
+    }
+
+    /// Try to change `CHANGED_SITE` to `new_layout` with `config` set up so that creating the
+    /// updated tarballs fails, and check that the error is the one expected (its debug output
+    /// contains `expected_error`) and that no tarballs or database rows changed for either site.
+    async fn check_change_site_layout_aborts(
+        env: &SiteTestEnv,
+        config: &Config,
+        new_layout: StdOutputStructure,
+        expected_error: &str,
+    ) {
+        let context = format!(
+            "{CHANGED_SITE}: {} -> {new_layout} (should abort)",
+            env.initial_layout
+        );
+        let mut conn = env.pool.get_connection().await.unwrap();
+        let before_changed = site_state(env, &mut conn, CHANGED_SITE).await;
+        let before_other = site_state(env, &mut conn, OTHER_SITE).await;
+        let backup_dir = env.test_dir.path().join("backup");
+        std::fs::create_dir_all(&backup_dir).unwrap();
+
+        let err = change_std_site_tar_layout(
+            &mut conn,
+            config,
+            CHANGED_SITE,
+            new_layout,
+            Some(&backup_dir),
+            JobProcKey::Default,
+            false,
+        )
+        .await
+        .expect_err("changing the layout should fail");
+        let err = format!("{err:?}");
+        assert!(
+            err.contains(expected_error),
+            "{context}: failed with an unexpected error: {err}"
+        );
+
+        let after_changed = site_state(env, &mut conn, CHANGED_SITE).await;
+        let after_other = site_state(env, &mut conn, OTHER_SITE).await;
+        assert_site_unchanged(&context, CHANGED_SITE, &before_changed, &after_changed);
+        assert_site_unchanged(&context, OTHER_SITE, &before_other, &after_other);
+        let n_backups = std::fs::read_dir(&backup_dir).unwrap().count();
+        assert_eq!(
+            n_backups, 0,
+            "{context}: tarballs were backed up even though the conversion failed"
+        );
+    }
+
+    #[tokio::test]
+    #[ignore = "runs ginput - requires testing/ginput-tests/py-ginput and a test database"]
+    async fn test_change_site_layout_flat_mod_vmr_to_flat_all_with_backup() {
+        check_change_site_layout(INITIAL_LAYOUT, StdOutputStructure::FlatAll, true).await;
+    }
+
+    #[tokio::test]
+    #[ignore = "runs ginput - requires testing/ginput-tests/py-ginput and a test database"]
+    async fn test_change_site_layout_flat_mod_vmr_to_tree_all_map_nc() {
+        check_change_site_layout(INITIAL_LAYOUT, StdOutputStructure::TreeAllMapNc, false).await;
+    }
+
+    /// Replacing .map files with .map.nc files: ginput must generate the .map.nc files, and the
+    /// .map files must be dropped.
+    #[tokio::test]
+    #[ignore = "runs ginput - requires testing/ginput-tests/py-ginput and a test database"]
+    async fn test_change_site_layout_flat_all_to_flat_all_map_nc() {
+        check_change_site_layout(
+            StdOutputStructure::FlatAll,
+            StdOutputStructure::FlatAllMapNc,
+            false,
+        )
+        .await;
+    }
+
+    /// Replacing .map.nc files with .map files: ginput must generate the .map files, and the
+    /// .map.nc files must be dropped.
+    #[tokio::test]
+    #[ignore = "runs ginput - requires testing/ginput-tests/py-ginput and a test database"]
+    async fn test_change_site_layout_flat_all_map_nc_to_flat_all() {
+        check_change_site_layout(
+            StdOutputStructure::FlatAllMapNc,
+            StdOutputStructure::FlatAll,
+            false,
+        )
+        .await;
+    }
+
+    /// If ginput fails while adding map files, nothing should change.
+    #[tokio::test]
+    async fn test_change_site_layout_aborts_on_ginput_failure() {
+        let env =
+            setup_site_test_env("change-site-layout-abort-ginput-failure", INITIAL_LAYOUT).await;
+
+        // Point every ginput entry at a script that always fails.
+        let fake_ginput = env.test_dir.path().join("failing-ginput.sh");
+        std::fs::write(
+            &fake_ginput,
+            "#!/bin/sh\necho 'simulated ginput failure' >&2\nexit 1\n",
+        )
+        .unwrap();
+        std::fs::set_permissions(
+            &fake_ginput,
+            std::os::unix::fs::PermissionsExt::from_mode(0o755),
+        )
+        .unwrap();
+        let mut config = make_dummy_config(env.test_dir.path().join("scratch")).unwrap();
+        for ginput in config.execution.ginput.values_mut() {
+            match ginput {
+                GinputConfig::Script { entry_point_path } => {
+                    *entry_point_path = fake_ginput.clone();
+                }
+            }
+        }
+
+        check_change_site_layout_aborts(
+            &env,
+            &config,
+            StdOutputStructure::FlatAll,
+            "ginput exited with error code 1",
+        )
+        .await;
+    }
+
+    /// If one of the site's tarballs can't be converted after another has been, nothing should
+    /// change. The conversion here doesn't need map files, so ginput is not called.
+    #[tokio::test]
+    async fn test_change_site_layout_aborts_on_bad_tarball() {
+        let env = setup_site_test_env("change-site-layout-abort-bad-tarball", INITIAL_LAYOUT).await;
+        let config = make_dummy_config(env.test_dir.path().join("scratch")).unwrap();
+
+        // Corrupt the last tarball the conversion will process, so that it converts the others
+        // into its working directory before failing.
+        let mut conn = env.pool.get_connection().await.unwrap();
+        let rows = StdSiteJob::get_std_jobs_for_site(&mut conn, CHANGED_SITE)
+            .await
+            .unwrap();
+        let with_tarball: Vec<&PathBuf> = rows.iter().filter_map(|r| r.tarfile.as_ref()).collect();
+        assert!(
+            with_tarball.len() >= 2,
+            "test setup error: need at least two tarballs so one converts before the failure"
+        );
+        let bad_tarball = with_tarball.last().unwrap();
+        std::fs::write(bad_tarball, b"this is not a tarball").unwrap();
+        drop(conn);
+
+        check_change_site_layout_aborts(
+            &env,
+            &config,
+            StdOutputStructure::TreeModVmr,
+            &format!("error occurred updating {}", bad_tarball.display()),
+        )
+        .await;
     }
 }

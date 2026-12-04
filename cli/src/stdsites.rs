@@ -42,8 +42,9 @@ pub enum StdSiteJobActions {
     /// tar files.
     TarFiles,
 
-    /// Change
-    ChangeTarLayout,
+    /// Change the tarball layout for an existing standard site without fully
+    /// rerunning ginput.
+    ChangeTarLayout(ChangeTarLayoutCli),
 
     /// Flag a range of dates for standard priors regeneration, either for
     /// all sites or a subset

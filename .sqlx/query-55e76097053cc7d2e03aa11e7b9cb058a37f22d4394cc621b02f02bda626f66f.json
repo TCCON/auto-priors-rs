@@ -1,0 +1,12 @@
+{
+  "db_name": "MySQL",
+  "query": "INSERT INTO StdSiteInfo (site, location, latitude, longitude, start_date) VALUES (?, ?, ?, ?, ?)",
+  "describe": {
+    "columns": [],
+    "parameters": {
+      "Right": 5
+    },
+    "nullable": []
+  },
+  "hash": "55e76097053cc7d2e03aa11e7b9cb058a37f22d4394cc621b02f02bda626f66f"
+}

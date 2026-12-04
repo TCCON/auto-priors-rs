@@ -1127,8 +1127,8 @@ async fn test_find_met_file_by_path() {
 fn test_geosfp_download() {
     init_logging();
 
-    let tmp_dir =
-        tempdir::TempDir::new("test_geosfp_download").expect("Failed to make temporary directory");
+    let tmp_dir = tempfile::TempDir::with_prefix("test_geosfp_download")
+        .expect("Failed to make temporary directory");
     let config =
         make_dummy_config(tmp_dir.path().to_owned()).expect("Failed to make test configuration");
 
