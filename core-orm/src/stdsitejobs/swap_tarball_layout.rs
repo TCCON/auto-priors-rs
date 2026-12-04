@@ -533,9 +533,10 @@ mod tests {
     // ---------------------------------------------------------------------------------------
     // Conversions that need ginput to generate .map or .map.nc files missing from the source.
     // These use the ginput installation set up for the service's ginput tests (see
-    // testing/ginput-tests/setup.md), so they are ignored by default. Run them with:
+    // testing/ginput-tests/setup.md), so they are ignored unless the `ginput-tests` feature is
+    // enabled. Run them with:
     //
-    //   cargo test -p tccon_priors_orm --lib swap_tarball_layout -- --ignored
+    //   cargo test -p tccon_priors_orm --features ginput-tests --lib swap_tarball_layout
     //
     // Set PRIORS_TEST_FILE_ROOT to keep the input and output tarballs for inspection.
     // ---------------------------------------------------------------------------------------
@@ -780,7 +781,10 @@ mod tests {
     // Adding map files to tarballs that have none
 
     #[tokio::test]
-    #[ignore = "runs ginput - requires testing/ginput-tests/py-ginput"]
+    #[cfg_attr(
+        not(feature = "ginput-tests"),
+        ignore = "runs ginput - requires testing/ginput-tests/py-ginput; enable with --features ginput-tests"
+    )]
     async fn test_repack_ginput_flat_no_map_to_flat_all() {
         check_repack_with_ginput(
             "ci_ggg_inputs_20250724.tgz",
@@ -791,7 +795,10 @@ mod tests {
     }
 
     #[tokio::test]
-    #[ignore = "runs ginput - requires testing/ginput-tests/py-ginput"]
+    #[cfg_attr(
+        not(feature = "ginput-tests"),
+        ignore = "runs ginput - requires testing/ginput-tests/py-ginput; enable with --features ginput-tests"
+    )]
     async fn test_repack_ginput_flat_no_map_to_flat_all_map_nc() {
         check_repack_with_ginput(
             "ci_ggg_inputs_20250724.tgz",
@@ -802,19 +809,28 @@ mod tests {
     }
 
     #[tokio::test]
-    #[ignore = "runs ginput - requires testing/ginput-tests/py-ginput"]
+    #[cfg_attr(
+        not(feature = "ginput-tests"),
+        ignore = "runs ginput - requires testing/ginput-tests/py-ginput; enable with --features ginput-tests"
+    )]
     async fn test_repack_ginput_tree_no_map_to_tree_all() {
         check_repack_with_ginput("tree_no_map.tgz", "ua", StdOutputStructure::TreeAll).await;
     }
 
     #[tokio::test]
-    #[ignore = "runs ginput - requires testing/ginput-tests/py-ginput"]
+    #[cfg_attr(
+        not(feature = "ginput-tests"),
+        ignore = "runs ginput - requires testing/ginput-tests/py-ginput; enable with --features ginput-tests"
+    )]
     async fn test_repack_ginput_tree_no_map_to_tree_all_map_nc() {
         check_repack_with_ginput("tree_no_map.tgz", "ua", StdOutputStructure::TreeAllMapNc).await;
     }
 
     #[tokio::test]
-    #[ignore = "runs ginput - requires testing/ginput-tests/py-ginput"]
+    #[cfg_attr(
+        not(feature = "ginput-tests"),
+        ignore = "runs ginput - requires testing/ginput-tests/py-ginput; enable with --features ginput-tests"
+    )]
     async fn test_repack_ginput_flat_no_map_to_tree_all_map_nc() {
         check_repack_with_ginput(
             "ci_ggg_inputs_20250724.tgz",
@@ -825,7 +841,10 @@ mod tests {
     }
 
     #[tokio::test]
-    #[ignore = "runs ginput - requires testing/ginput-tests/py-ginput"]
+    #[cfg_attr(
+        not(feature = "ginput-tests"),
+        ignore = "runs ginput - requires testing/ginput-tests/py-ginput; enable with --features ginput-tests"
+    )]
     async fn test_repack_ginput_tree_no_map_to_flat_all() {
         check_repack_with_ginput("tree_no_map.tgz", "ua", StdOutputStructure::FlatAll).await;
     }
@@ -833,19 +852,28 @@ mod tests {
     // Switching between .map and .map.nc files
 
     #[tokio::test]
-    #[ignore = "runs ginput - requires testing/ginput-tests/py-ginput"]
+    #[cfg_attr(
+        not(feature = "ginput-tests"),
+        ignore = "runs ginput - requires testing/ginput-tests/py-ginput; enable with --features ginput-tests"
+    )]
     async fn test_repack_ginput_flat_txt_map_to_flat_nc_map() {
         check_repack_with_ginput("flat_txt_map.tgz", "ci", StdOutputStructure::FlatAllMapNc).await;
     }
 
     #[tokio::test]
-    #[ignore = "runs ginput - requires testing/ginput-tests/py-ginput"]
+    #[cfg_attr(
+        not(feature = "ginput-tests"),
+        ignore = "runs ginput - requires testing/ginput-tests/py-ginput; enable with --features ginput-tests"
+    )]
     async fn test_repack_ginput_flat_nc_map_to_flat_txt_map() {
         check_repack_with_ginput("flat_nc_map.tgz", "ci", StdOutputStructure::FlatAll).await;
     }
 
     #[tokio::test]
-    #[ignore = "runs ginput - requires testing/ginput-tests/py-ginput"]
+    #[cfg_attr(
+        not(feature = "ginput-tests"),
+        ignore = "runs ginput - requires testing/ginput-tests/py-ginput; enable with --features ginput-tests"
+    )]
     async fn test_repack_ginput_tree_txt_map_to_tree_nc_map() {
         check_repack_with_ginput(
             "ua_ggg_inputs_20250724.tgz",
@@ -856,19 +884,28 @@ mod tests {
     }
 
     #[tokio::test]
-    #[ignore = "runs ginput - requires testing/ginput-tests/py-ginput"]
+    #[cfg_attr(
+        not(feature = "ginput-tests"),
+        ignore = "runs ginput - requires testing/ginput-tests/py-ginput; enable with --features ginput-tests"
+    )]
     async fn test_repack_ginput_tree_nc_map_to_tree_txt_map() {
         check_repack_with_ginput("tree_nc_map.tgz", "ua", StdOutputStructure::TreeAll).await;
     }
 
     #[tokio::test]
-    #[ignore = "runs ginput - requires testing/ginput-tests/py-ginput"]
+    #[cfg_attr(
+        not(feature = "ginput-tests"),
+        ignore = "runs ginput - requires testing/ginput-tests/py-ginput; enable with --features ginput-tests"
+    )]
     async fn test_repack_ginput_flat_txt_map_to_tree_nc_map() {
         check_repack_with_ginput("flat_txt_map.tgz", "ci", StdOutputStructure::TreeAllMapNc).await;
     }
 
     #[tokio::test]
-    #[ignore = "runs ginput - requires testing/ginput-tests/py-ginput"]
+    #[cfg_attr(
+        not(feature = "ginput-tests"),
+        ignore = "runs ginput - requires testing/ginput-tests/py-ginput; enable with --features ginput-tests"
+    )]
     async fn test_repack_ginput_tree_nc_map_to_flat_txt_map() {
         check_repack_with_ginput("tree_nc_map.tgz", "ua", StdOutputStructure::FlatAll).await;
     }
@@ -877,11 +914,11 @@ mod tests {
     // Tests of `change_std_site_tar_layout`, which converts all of one standard site's tarballs
     // listed in the database. These need a test database, so must be compiled with
     // `--features container-tests`. The tests that convert successfully call ginput to add map
-    // files, so are ignored by default; the tests that check that errors abort the conversion
-    // do not call the real ginput. Run them all with:
+    // files, so are ignored unless the `ginput-tests` feature is enabled; the tests that check
+    // that errors abort the conversion do not call the real ginput. Run them all with:
     //
-    //   cargo test -p tccon_priors_orm --features container-tests --lib \
-    //       swap_tarball_layout::tests::test_change_site -- --include-ignored
+    //   cargo test -p tccon_priors_orm --features container-tests,ginput-tests --lib \
+    //       swap_tarball_layout::tests::test_change_site
     //
     // Set PRIORS_TEST_FILE_ROOT to keep the tarballs (and backups) for inspection.
     // ---------------------------------------------------------------------------------------
@@ -1341,13 +1378,19 @@ mod tests {
     }
 
     #[tokio::test]
-    #[ignore = "runs ginput - requires testing/ginput-tests/py-ginput and a test database"]
+    #[cfg_attr(
+        not(feature = "ginput-tests"),
+        ignore = "runs ginput - requires testing/ginput-tests/py-ginput and a test database; enable with --features ginput-tests,container-tests"
+    )]
     async fn test_change_site_layout_flat_mod_vmr_to_flat_all_with_backup() {
         check_change_site_layout(INITIAL_LAYOUT, StdOutputStructure::FlatAll, true).await;
     }
 
     #[tokio::test]
-    #[ignore = "runs ginput - requires testing/ginput-tests/py-ginput and a test database"]
+    #[cfg_attr(
+        not(feature = "ginput-tests"),
+        ignore = "runs ginput - requires testing/ginput-tests/py-ginput and a test database; enable with --features ginput-tests,container-tests"
+    )]
     async fn test_change_site_layout_flat_mod_vmr_to_tree_all_map_nc() {
         check_change_site_layout(INITIAL_LAYOUT, StdOutputStructure::TreeAllMapNc, false).await;
     }
@@ -1355,7 +1398,10 @@ mod tests {
     /// Replacing .map files with .map.nc files: ginput must generate the .map.nc files, and the
     /// .map files must be dropped.
     #[tokio::test]
-    #[ignore = "runs ginput - requires testing/ginput-tests/py-ginput and a test database"]
+    #[cfg_attr(
+        not(feature = "ginput-tests"),
+        ignore = "runs ginput - requires testing/ginput-tests/py-ginput and a test database; enable with --features ginput-tests,container-tests"
+    )]
     async fn test_change_site_layout_flat_all_to_flat_all_map_nc() {
         check_change_site_layout(
             StdOutputStructure::FlatAll,
@@ -1368,7 +1414,10 @@ mod tests {
     /// Replacing .map.nc files with .map files: ginput must generate the .map files, and the
     /// .map.nc files must be dropped.
     #[tokio::test]
-    #[ignore = "runs ginput - requires testing/ginput-tests/py-ginput and a test database"]
+    #[cfg_attr(
+        not(feature = "ginput-tests"),
+        ignore = "runs ginput - requires testing/ginput-tests/py-ginput and a test database; enable with --features ginput-tests,container-tests"
+    )]
     async fn test_change_site_layout_flat_all_map_nc_to_flat_all() {
         check_change_site_layout(
             StdOutputStructure::FlatAllMapNc,

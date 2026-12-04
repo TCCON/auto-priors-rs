@@ -608,7 +608,10 @@ async fn test_site_job_missing_met_alternate() {
 /// correctly. Note that this does not actually compare the output .mod and .vmr files
 /// to any expected values - that check is currently done offline.
 #[tokio::test]
-#[ignore = "long test to run ginput - NOTE: does not validate output correctness"]
+#[cfg_attr(
+    not(feature = "slow-tests"),
+    ignore = "long test to run ginput on the large met files in testing/ginput-tests - NOTE: does not validate output correctness; enable with --features slow-tests"
+)]
 async fn test_site_job_run_ginput() {
     init_logging();
     let config = make_ginput_test_config();
@@ -674,7 +677,10 @@ async fn test_site_job_run_ginput() {
 /// matches (yet), use the plotting script in the top `testing` directory to
 /// check the output manually.
 #[tokio::test]
-#[ignore = "long test to run ginput - NOTE: does not validate output correctness"]
+#[cfg_attr(
+    not(feature = "slow-tests"),
+    ignore = "long test to run ginput on the large met files in testing/ginput-tests - NOTE: does not validate output correctness; enable with --features slow-tests"
+)]
 async fn test_request_job_run_ginput() {
     init_logging();
     let mut config = make_ginput_test_config();
@@ -793,7 +799,10 @@ async fn test_std_site_update_execution_time() {
 }
 
 #[tokio::test]
-#[ignore = "requires downloading a file"]
+#[cfg_attr(
+    not(feature = "network-tests"),
+    ignore = "requires downloading a file; enable with --features network-tests"
+)]
 async fn test_downloading_o2_mean_dmf() {
     init_logging();
     let start = std::time::SystemTime::now();

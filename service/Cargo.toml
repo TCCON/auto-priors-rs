@@ -30,6 +30,14 @@ path = "src/main.rs"
 
 [lib]
 
+# Opt-in groups of tests that are otherwise ignored.
+[features]
+# Long-running tests that run ginput on the large met files in testing/ginput-tests
+# (see testing/ginput-tests/setup.md).
+slow-tests = []
+# Tests that download files over the network.
+network-tests = []
+
 [dev-dependencies]
 flate2.workspace = true
 tar.workspace = true

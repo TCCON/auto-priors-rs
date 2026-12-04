@@ -14,6 +14,20 @@ not a summarization of the database.)
 2. Run `cargo sqlx prepare --workspace -- --all-targets`
 3. Stop `mariadbd`. (Ctrl+C doesn't seem to work, so I just `pkill mariadbd` in another shell.)
 
+## Optional test groups
+
+Some tests need resources that are not always available, so they are ignored unless a cargo feature turns their group on:
+
+| Feature | Tests | Requires |
+|---|---|---|
+| `ginput-tests` | `core-orm` tarball repacking tests that add `.map`/`.map.nc` files | `testing/ginput-tests/py-ginput` (see `testing/ginput-tests/setup.md`) |
+| `slow-tests` | `service` tests that run full standard site and request jobs | the ginput install and the large GEOS files in `testing/ginput-tests` |
+| `network-tests` | `cli` and `service` tests that download files | network access |
+
+Enable one or more groups with `--features`, for example `cargo test --features ginput-tests` or `cargo test --features ginput-tests,network-tests`.
+Groups not listed stay ignored, and a plain `cargo test` shows each ignored test's reason and the feature that enables it.
+Some `ginput-tests` tests also use the test database, so need `--features ginput-tests,container-tests` (see below).
+
 ## Running tests on Linux
 
 You can use docker on Linux OSes natively; however, you will likely need to do some configuration to get testcontainers to work.

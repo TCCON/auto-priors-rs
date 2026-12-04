@@ -48,3 +48,5 @@ testcontainers-modules = { workspace = true, optional = true }
 
 [features]
 container-tests = ["dep:testcontainers-modules"]
+# Run the tests that call ginput (see testing/ginput-tests/setup.md); otherwise they are ignored.
+ginput-tests = []

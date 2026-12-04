@@ -28,6 +28,10 @@ tokio.workspace = true
 orm = { path = "../core-orm", package = "tccon_priors_orm" }
 walkdir = "2.4.0"
 
+[features]
+# Run the tests that download files over the network; otherwise they are ignored.
+network-tests = []
+
 [dev-dependencies]
 float-cmp = "0.9.0"
 hex-literal = "0.4"

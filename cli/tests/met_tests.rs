@@ -1123,7 +1123,10 @@ async fn test_find_met_file_by_path() {
 
 /// Tests truly downloading a file, specifically one of the freely-available GEOS FP surface files.
 #[test]
-#[ignore = "requires downloading a file"]
+#[cfg_attr(
+    not(feature = "network-tests"),
+    ignore = "requires downloading a file; enable with --features network-tests"
+)]
 fn test_geosfp_download() {
     init_logging();
 
