@@ -89,6 +89,7 @@ pub struct ChangeTarLayoutCli {
     /// that is usually cleaned up when the work is completed.
     /// Setting this flag prevents the clean up. Note that the working
     /// directory is also kept if any errors occur.
+    #[clap(long, short = 'k')]
     keep_work_dir: bool,
 }
 
