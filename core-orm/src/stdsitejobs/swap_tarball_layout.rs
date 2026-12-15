@@ -9,7 +9,7 @@ use crate::{
     siteinfo::{self, StdOutputStructure},
     stdsitejobs::StdSiteJob,
     utils::path_to_archive_relative,
-    MySqlConn,
+    PoolWrapper,
 };
 
 /// Convert `tgz_in` to `new_layout` and write the updated file at `tgz_out`.
@@ -75,7 +75,7 @@ pub async fn update_tarball(
 ///   for each files' date is used to add `.map`/`.map.nc` files. Otherwise,
 ///   the specified `ginput` instance is used.
 pub async fn change_std_site_tar_layout(
-    conn: &mut MySqlConn,
+    pool: &PoolWrapper,
     config: &Config,
     site_id: &str,
     new_layout: StdOutputStructure,
@@ -93,7 +93,11 @@ pub async fn change_std_site_tar_layout(
     //
     // Note that the v_StdSiteJob view contains the layout, but only as a view into StdSiteList - it is not actually
     // defined per file.
-    let mut site = siteinfo::StdSite::get_by_site_id(conn, site_id)
+    let mut conn = pool
+        .get_connection()
+        .await
+        .with_context(|| "failed to get DB connection to look up standard site tarballs")?;
+    let mut site = siteinfo::StdSite::get_by_site_id(&mut conn, site_id)
         .await
         .with_context(|| {
             format!("error occurred getting the standard site information for site '{site_id}'")
@@ -107,11 +111,15 @@ pub async fn change_std_site_tar_layout(
         return Ok(());
     }
 
-    let site_jobs = StdSiteJob::get_std_jobs_for_site(conn, site_id)
+    let site_jobs = StdSiteJob::get_std_jobs_for_site(&mut conn, site_id)
         .await
         .with_context(|| {
             format!("error while getting existing std. site job rows for '{site_id}'")
         })?;
+
+    // The next part might take awhile; free the DB connection and get a new one later.
+    // This way we don't have to worry about the connection becoming stale.
+    drop(conn);
 
     let mut working_dir = tempfile::Builder::new()
         .prefix(&format!("auto-mod-rs-{site_id}-repack"))
@@ -159,7 +167,11 @@ pub async fn change_std_site_tar_layout(
         working_dir.disable_cleanup(false);
     }
 
-    site.set_output_structure(conn, new_layout)
+    let mut conn = pool
+        .get_connection()
+        .await
+        .context("error getting DB connection to update standard site tarball type")?;
+    site.set_output_structure(&mut conn, new_layout)
         .await
         .with_context(|| {
             format!("error occurred updating the standard site database entry for {site_id}")
@@ -291,7 +303,7 @@ mod tests {
             get_workspace_testing_dir, init_logging, make_dummy_config, open_test_database,
             test_data_orm_tarball_path, TestDb, TestRootDir,
         },
-        PoolWrapper,
+        MySqlConn, PoolWrapper,
     };
 
     // Tests for repacking between flat and tree layouts. The first group covers conversions where
@@ -1308,7 +1320,7 @@ mod tests {
         }
 
         change_std_site_tar_layout(
-            &mut conn,
+            &env.pool,
             &config,
             CHANGED_SITE,
             new_layout,
@@ -1384,7 +1396,7 @@ mod tests {
         std::fs::create_dir_all(&backup_dir).unwrap();
 
         let err = change_std_site_tar_layout(
-            &mut conn,
+            &env.pool,
             config,
             CHANGED_SITE,
             new_layout,

@@ -12,7 +12,7 @@ use orm::{
     siteinfo::{StdOutputStructure, StdSite},
     stdsitejobs::{self, swap_tarball_layout},
     utils::DateIterator,
-    MySqlConn,
+    MySqlConn, PoolWrapper,
 };
 use sqlx::Connection;
 
@@ -94,12 +94,12 @@ pub struct ChangeTarLayoutCli {
 }
 
 pub async fn change_tar_layout_cli(
-    conn: &mut MySqlConn,
+    pool: &PoolWrapper,
     config: &orm::config::Config,
     cli: ChangeTarLayoutCli,
 ) -> anyhow::Result<()> {
     swap_tarball_layout::change_std_site_tar_layout(
-        conn,
+        pool,
         config,
         &cli.site_id,
         cli.new_layout,

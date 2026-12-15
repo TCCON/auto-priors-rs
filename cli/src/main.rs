@@ -398,9 +398,8 @@ async fn main() -> anyhow::Result<()> {
         Commands::SiteJobs(StdSiteJobCli {
             command: StdSiteJobActions::ChangeTarLayout(subargs),
         }) => {
-            let mut conn = db.get_connection().await?;
             let loaded_config = load_config()?;
-            stdsites::change_tar_layout_cli(&mut conn, &loaded_config, subargs).await?;
+            stdsites::change_tar_layout_cli(&db, &loaded_config, subargs).await?;
         }
 
         Commands::RepackTgz(RepackTarballsCli {
