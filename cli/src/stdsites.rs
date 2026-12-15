@@ -91,6 +91,13 @@ pub struct ChangeTarLayoutCli {
     /// directory is also kept if any errors occur.
     #[clap(long, short = 'k')]
     keep_work_dir: bool,
+
+    /// Force the program to run the conversion even if the site is
+    /// already in NEW_LAYOUT according to the database. This can help
+    /// if a site had a day or two missed because they were added while
+    /// a long conversion was running.
+    #[clap(long, short = 'f')]
+    force_conversion: bool,
 }
 
 pub async fn change_tar_layout_cli(
@@ -106,6 +113,7 @@ pub async fn change_tar_layout_cli(
         cli.backup_in.as_deref(),
         orm::jobs::JobProcKey::Default,
         cli.keep_work_dir,
+        cli.force_conversion,
     )
     .await
 }

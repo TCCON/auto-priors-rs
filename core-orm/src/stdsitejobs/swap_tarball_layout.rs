@@ -82,6 +82,7 @@ pub async fn change_std_site_tar_layout(
     backup_in: Option<&Path>,
     processing_key: JobProcKey,
     keep_work_dir: bool,
+    force_conversion: bool,
 ) -> anyhow::Result<()> {
     // Order of operations:
     //  0. make sure that we actually need to do something,
@@ -107,8 +108,12 @@ pub async fn change_std_site_tar_layout(
         })?;
 
     if site.output_structure == new_layout {
-        log::info!("Site '{site_id}' is already in layout {new_layout}, nothing to do");
-        return Ok(());
+        if force_conversion {
+            log::info!("Site '{site_id}' is already in layout {new_layout}, but proceeding because force_conversion = {force_conversion}");
+        } else {
+            log::info!("Site '{site_id}' is already in layout {new_layout}, nothing to do");
+            return Ok(());
+        }
     }
 
     let site_jobs = StdSiteJob::get_std_jobs_for_site(&mut conn, site_id)
@@ -1327,6 +1332,7 @@ mod tests {
             backup_dir.as_deref(),
             JobProcKey::Default,
             false,
+            false,
         )
         .await
         .unwrap_or_else(|e| panic!("{context}: changing the layout failed: {e:?}"));
@@ -1402,6 +1408,7 @@ mod tests {
             new_layout,
             Some(&backup_dir),
             JobProcKey::Default,
+            false,
             false,
         )
         .await
