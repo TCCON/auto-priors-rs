@@ -54,6 +54,13 @@ pub enum JobError {
     CancellationError(String),
     WasCancelled,
     GinputFailureError(i32),
+    MissingMapFiles {
+        site_id: String,
+        date: NaiveDate,
+        kind: crate::jobs::ginput_output::PriorFileKind,
+        expected: usize,
+        found: usize,
+    },
     Other(String),
 }
 
@@ -89,6 +96,10 @@ impl Display for JobError {
             }
             JobError::WasCancelled => write!(f, "Job was cancelled"),
             JobError::GinputFailureError(code) => write!(f, "ginput exited with error code {code}"),
+            JobError::MissingMapFiles { site_id, date, kind, expected, found } => write!(
+                f,
+                "Missing ginput output for site {site_id} on {date}: expected {expected} {kind} files, found {found}"
+            ),
             JobError::Other(msg) => write!(f, "Other Job Error: {msg}"),
         }
     }

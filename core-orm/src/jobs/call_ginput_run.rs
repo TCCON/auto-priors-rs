@@ -1,15 +1,17 @@
 //! Implements the interface to run `ginput` to generate priors
-use std::path::PathBuf;
+use std::path::{Path, PathBuf};
 
 use anyhow::Context;
 use chrono::NaiveDate;
+use itertools::Itertools;
 
 use crate::{
     config::Config,
     error::JobError,
     jobs::{
-        get_runner_for_date, make_egi_tar_file_name, make_std_tar_file_name,
-        send_job_completion_email, GinputHandle, Job, JobProcKey, TarChoice,
+        get_runner_for_date, ginput_output::PriorFileKind, make_egi_tar_file_name,
+        make_std_tar_file_name, send_job_completion_email, GinputHandle, Job, JobProcKey, MapFmt,
+        TarChoice,
     },
     MySqlConn, PoolWrapper,
 };
@@ -63,6 +65,8 @@ async fn run_priors_gen_job(pool: PoolWrapper, mut job: Job, config: Config) -> 
                     job.job_id
                 )
             })?;
+        check_map_files(&job, &config, date)
+            .with_context(|| format!("Checking ginput output for job {} on {date}", job.job_id))?;
     }
 
     // Now we should be okay to get a connection from the pool for the rest of the function
@@ -168,6 +172,60 @@ async fn run_priors_gen_job(pool: PoolWrapper, mut job: Job, config: Config) -> 
     job.set_completed(&mut conn, &output_path, None).await?;
     send_job_completion_email(&job, &config)?;
     Ok(())
+}
+
+/// A successful ginput exit does not guarantee that it wrote the requested maps.
+fn check_map_files(job: &Job, config: &Config, date: NaiveDate) -> anyhow::Result<()> {
+    let required: &[PriorFileKind] = match job.map_fmt {
+        MapFmt::None => return Ok(()),
+        MapFmt::Text => &[PriorFileKind::MapTxt],
+        MapFmt::NetCDF => &[PriorFileKind::MapNc],
+        MapFmt::TextAndNetCDF => PriorFileKind::map_file_kinds(),
+    };
+
+    // A job can span several met types and use one site ID for multiple locations.
+    let met_dir = job
+        .run_dir(false)
+        .join(job.get_output_subdir_for_date(config, date)?);
+    for site_id in job.site_id.iter().unique() {
+        let site_dir = met_dir.join(site_id);
+        let expected = count_files(&site_dir, date, PriorFileKind::Mod)?;
+        if expected == 0 {
+            continue;
+        }
+        for &kind in required {
+            let found = count_files(&site_dir, date, kind)?;
+            if found < expected {
+                return Err(JobError::MissingMapFiles {
+                    site_id: site_id.clone(),
+                    date,
+                    kind,
+                    expected,
+                    found,
+                }
+                .into());
+            }
+        }
+    }
+    Ok(())
+}
+
+fn count_files(site_dir: &Path, date: NaiveDate, kind: PriorFileKind) -> anyhow::Result<usize> {
+    let dir = site_dir.join(kind.tree_subdir());
+    let entries = match std::fs::read_dir(&dir) {
+        Ok(entries) => entries,
+        Err(e) if e.kind() == std::io::ErrorKind::NotFound => return Ok(0),
+        Err(e) => return Err(e).with_context(|| format!("Reading {}", dir.display())),
+    };
+    let pattern = glob::Pattern::new(&kind.glob_pat(Some(date)))?;
+    let mut count = 0;
+    for entry in entries {
+        let entry = entry?;
+        if pattern.matches_path(Path::new(&entry.file_name())) && entry.file_type()?.is_file() {
+            count += 1;
+        }
+    }
+    Ok(count)
 }
 
 /// Arguments to pass to the ginput automation when generating output files.
@@ -278,4 +336,122 @@ pub async fn setup_ginput_args_for_date(
     };
 
     Ok(ginput_args)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::{jobs::JobState, test_utils::make_dummy_config};
+    use std::fs;
+
+    fn setup() -> (tempfile::TempDir, Config, Job) {
+        let tmp = tempfile::tempdir().unwrap();
+        let config = make_dummy_config(tmp.path().to_owned()).unwrap();
+        let date = NaiveDate::from_ymd_opt(2023, 5, 31).unwrap();
+        let job = Job {
+            job_id: 1,
+            state: JobState::Running,
+            site_id: vec!["ua".to_string()],
+            start_date: date,
+            end_date: date + chrono::Days::new(2),
+            lat: vec![None],
+            lon: vec![None],
+            email: None,
+            delete_time: None,
+            priority: 0,
+            queue: "standard".into(),
+            processing_key: JobProcKey::Default,
+            root_save_dir: tmp.path().to_owned(),
+            save_tarball: TarChoice::Yes,
+            mod_fmt: Default::default(),
+            vmr_fmt: Default::default(),
+            map_fmt: MapFmt::TextAndNetCDF,
+            submit_time: date.and_hms_opt(0, 0, 0).unwrap(),
+            complete_time: None,
+            output_file: None,
+        };
+        let site = job.run_dir(false).join("fpit/ua");
+        fs::create_dir_all(site.join("vertical")).unwrap();
+        fs::create_dir_all(site.join("vmrs-vertical")).unwrap();
+        fs::write(site.join("vertical/FPIT_2023053100Z_65N_148W.mod"), "").unwrap();
+        fs::write(site.join("vmrs-vertical/JL1_2023053100Z_65N_148W.vmr"), "").unwrap();
+        (tmp, config, job)
+    }
+
+    #[test]
+    fn missing_map_directory_only_fails_when_maps_are_requested() {
+        let (_tmp, config, mut job) = setup();
+        let date = job.start_date;
+        let err = check_map_files(&job, &config, date).unwrap_err();
+        assert!(matches!(
+            err.downcast_ref::<JobError>(),
+            Some(JobError::MissingMapFiles {
+                site_id, date: day, kind: PriorFileKind::MapTxt, expected: 1, found: 0,
+            }) if site_id == "ua" && *day == date
+        ));
+        job.map_fmt = MapFmt::None;
+        check_map_files(&job, &config, date).unwrap();
+    }
+
+    #[test]
+    fn checks_each_requested_format_independently() {
+        let (_tmp, config, mut job) = setup();
+        let date = job.start_date;
+        let maps = job.run_dir(false).join("fpit/ua/maps-vertical");
+        fs::create_dir(&maps).unwrap();
+        for (extension, single_format, missing_kind) in [
+            ("map", MapFmt::Text, PriorFileKind::MapNc),
+            ("map.nc", MapFmt::NetCDF, PriorFileKind::MapTxt),
+        ] {
+            let path = maps.join(format!("ua_65N_148W_2023053100Z.{extension}"));
+            fs::write(&path, "").unwrap();
+            job.map_fmt = single_format;
+            check_map_files(&job, &config, date).unwrap();
+            job.map_fmt = MapFmt::TextAndNetCDF;
+            let err = check_map_files(&job, &config, date).unwrap_err();
+            assert!(matches!(
+                err.downcast_ref::<JobError>(),
+                Some(JobError::MissingMapFiles {
+                    kind, expected: 1, found: 0, ..
+                }) if *kind == missing_kind
+            ));
+            fs::remove_file(path).unwrap();
+        }
+        fs::write(maps.join("ua_65N_148W_2023053100Z.map"), "").unwrap();
+        fs::write(maps.join("ua_65N_148W_2023053100Z.map.nc"), "").unwrap();
+        check_map_files(&job, &config, date).unwrap();
+    }
+
+    #[test]
+    fn counts_are_local_to_the_site_and_day() {
+        let (_tmp, config, mut job) = setup();
+        job.site_id.push("xx".into());
+        job.lat.push(None);
+        job.lon.push(None);
+        job.map_fmt = MapFmt::NetCDF;
+        let date = job.start_date.succ_opt().unwrap();
+        let met = job.run_dir(false).join("it");
+        for site in ["ua", "xx"] {
+            fs::create_dir_all(met.join(site).join("maps-vertical")).unwrap();
+        }
+        let mods = met.join("xx/vertical");
+        fs::create_dir(&mods).unwrap();
+        for hour in ["00", "03"] {
+            fs::write(mods.join(format!("IT_20230601{hour}Z_65N_148W.mod")), "").unwrap();
+        }
+        for file in [
+            "xx/maps-vertical/xx_65N_148W_2023060100Z.map.nc",
+            "xx/maps-vertical/xx_65N_148W_2023060203Z.map.nc",
+            "ua/maps-vertical/ua_65N_148W_2023060103Z.map.nc",
+        ] {
+            fs::write(met.join(file), "").unwrap();
+        }
+        let err = check_map_files(&job, &config, date).unwrap_err();
+        assert!(matches!(
+            err.downcast_ref::<JobError>(),
+            Some(JobError::MissingMapFiles {
+                site_id, date: day, kind: PriorFileKind::MapNc, expected: 2, found: 1,
+            }) if site_id == "xx" && *day == date
+        ));
+    }
 }
